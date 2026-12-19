@@ -1,4 +1,4 @@
-# blog — Guide
+# blog, Guide
 
 Rendered blog with auth-gated writing. Fullstack group: every page is
 server-rendered HTML through layout inheritance.
@@ -12,8 +12,8 @@ cargo run
 
 Listens on `http://localhost:3003`. Environment:
 
-- `BLOG_DB` — sqlite URL, default `sqlite:blog.db`.
-- `BLOG_JWT` — signing secret, default `blog-dev-secret`.
+- `BLOG_DB`: sqlite URL, default `sqlite:blog.db`.
+- `BLOG_JWT`: signing secret, default `blog-dev-secret`.
 
 ## Try it
 

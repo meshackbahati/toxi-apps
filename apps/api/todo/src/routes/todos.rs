@@ -30,7 +30,7 @@ fn row_todo(row: &sqlx::any::AnyRow) -> Result<Todo> {
     })
 }
 
-/// GET /todos — all items.
+/// GET /todos, all items.
 pub async fn list(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let rows = state
@@ -45,7 +45,7 @@ pub async fn list(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "todos": todos }))
 }
 
-/// POST /todos — create an item.
+/// POST /todos, create an item.
 pub async fn create(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: CreateTodo = req.json().await?;
@@ -69,7 +69,7 @@ pub async fn create(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "todo": todo }))
 }
 
-/// PUT /todos/:id — flip the done flag.
+/// PUT /todos/:id, flip the done flag.
 pub async fn toggle(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let id = id_of(&req);
@@ -81,7 +81,7 @@ pub async fn toggle(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "id": id }))
 }
 
-/// DELETE /todos/:id — remove an item.
+/// DELETE /todos/:id, remove an item.
 pub async fn delete(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let id = id_of(&req);

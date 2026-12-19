@@ -484,7 +484,7 @@ pub struct AppConfig {
     pub secret_key: String,
 }
 
-// 2. Use State in handlers — no manual extraction needed
+// 2. Use State in handlers, no manual extraction needed
 async fn list_users(
     State(state): State<Arc<AppState>>,
     Query(pagination): Query<PaginationParams>,

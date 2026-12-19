@@ -16,7 +16,7 @@ pub struct Credentials {
     pub name: Option<String>,
 }
 
-/// POST /auth/register — create a user.
+/// POST /auth/register, create a user.
 pub async fn register(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: Credentials = req.json().await?;
@@ -26,7 +26,7 @@ pub async fn register(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "id": id, "email": body.email }))
 }
 
-/// POST /auth/login — return a JWT.
+/// POST /auth/login, return a JWT.
 pub async fn login(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: Credentials = req.json().await?;
@@ -36,7 +36,7 @@ pub async fn login(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "token": token, "id": id }))
 }
 
-/// GET /auth/me — profile behind the bearer token.
+/// GET /auth/me, profile behind the bearer token.
 pub async fn me(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;

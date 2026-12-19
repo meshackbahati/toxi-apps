@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::models::User;
 use crate::AppState;
 
-/// GET / — home page.
+/// GET /, home page.
 pub async fn home(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let mut ctx = Context::new();
@@ -21,7 +21,7 @@ pub async fn home(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /users — rendered user directory from the database.
+/// GET /users, rendered user directory from the database.
 pub async fn users_page(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     use sqlx::Row;
@@ -49,7 +49,7 @@ pub async fn users_page(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /board — public task board with author names.
+/// GET /board, public task board with author names.
 pub async fn board(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     use sqlx::Row;
@@ -82,7 +82,7 @@ pub async fn board(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /api-docs — human API documentation page.
+/// GET /api-docs, human API documentation page.
 pub async fn api_docs_page(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let ctx = Context::from_json(serde_json::json!({ "spec_url": "/openapi.json" }));

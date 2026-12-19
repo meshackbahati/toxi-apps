@@ -1,4 +1,4 @@
-# hooks — Guide
+# hooks, Guide
 
 In-process plugin pipeline. Shows the plugin crate: audit counting
 plus maintenance short-circuit. API group: no UI.

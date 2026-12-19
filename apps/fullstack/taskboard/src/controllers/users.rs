@@ -16,7 +16,7 @@ pub struct UserSummary {
     active: bool,
 }
 
-/// GET /users — paginated sample users.
+/// GET /users, paginated sample users.
 pub async fn get_users(Query(params): Query<Pagination>) -> Result<Response> {
     let page = params.page.unwrap_or(1);
     let limit = params.limit.unwrap_or(10);

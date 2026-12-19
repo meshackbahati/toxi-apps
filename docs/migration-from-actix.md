@@ -64,14 +64,14 @@ Router::new()
 ## Middleware
 
 ```rust
-// Actix-web — wrap_fn / wrap
+// Actix-web, wrap_fn / wrap
 App::new()
     .wrap(Logger::default())
     .wrap_fn(|req, srv| srv.call(req).map(|res| res))
 ```
 
 ```rust
-// Toxi — Tower ServiceBuilder layers
+// Toxi, Tower ServiceBuilder layers
 use tower::ServiceBuilder;
 use toxi::Router;
 
@@ -103,7 +103,7 @@ async fn index(ctx: TemplateContext) -> String {
 ## Database
 
 ```rust
-// Actix-web — raw sqlx
+// Actix-web, raw sqlx
 async fn handler(pool: web::Data<sqlx::Pool<Sqlite>>) -> impl Responder {
     sqlx::query("SELECT 1").fetch_one(pool.get_ref()).await;
 }
@@ -131,6 +131,6 @@ async fn handler(State(pool): State<Arc<DbPool>>) -> &'static str {
 ## Key Notes
 
 - Actix-web uses a trait-object-based middleware system; Toxi uses Tower's layer system (more composable).
-- Toxi does not require `actix-rt` — just `#[tokio::main]`.
+- Toxi does not require `actix-rt`: just `#[tokio::main]`.
 - Route param syntax: `{id}` (Actix) vs `:id` (Toxi).
 - Toxi handlers return `impl IntoResponse` (similar to Axum), making it simpler.

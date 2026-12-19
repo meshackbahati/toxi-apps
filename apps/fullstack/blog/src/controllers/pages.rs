@@ -8,7 +8,7 @@ use std::sync::Arc;
 use crate::services::posts;
 use crate::AppState;
 
-/// GET / — index of all posts, newest first.
+/// GET /, index of all posts, newest first.
 pub async fn index(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let list = posts::latest(&state.db, 50).await?;
@@ -23,7 +23,7 @@ pub async fn index(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /posts/:id — one rendered post.
+/// GET /posts/:id, one rendered post.
 pub async fn show(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let id = req

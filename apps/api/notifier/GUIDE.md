@@ -1,4 +1,4 @@
-# notifier — Guide
+# notifier, Guide
 
 Queued welcome emails. Shows the job queue plus SMTP mail. API group:
 no UI.

@@ -17,7 +17,7 @@ struct Subscribe {
     name: String,
 }
 
-/// POST /subscribe — queue a welcome email.
+/// POST /subscribe, queue a welcome email.
 pub async fn subscribe(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: Subscribe = req.json().await?;
@@ -34,7 +34,7 @@ pub async fn subscribe(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "queued": id, "email": body.email }))
 }
 
-/// POST /work — run one queued job through SMTP now.
+/// POST /work, run one queued job through SMTP now.
 pub async fn work(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let next = state.queue.dequeue().await.map_err(|e| Error::InternalServerError(e.to_string()))?;
@@ -55,7 +55,7 @@ pub async fn work(mut req: Request) -> Result<Response> {
     }
 }
 
-/// GET /stats — queue counters.
+/// GET /stats, queue counters.
 pub async fn stats(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let s = state.queue.get_stats().await;
@@ -67,7 +67,7 @@ pub async fn stats(mut req: Request) -> Result<Response> {
     }))
 }
 
-/// GET /dead-letter — permanently failed jobs.
+/// GET /dead-letter, permanently failed jobs.
 pub async fn dead_letter(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let jobs = state.queue.list_dead_letter().await.map_err(|e| Error::InternalServerError(e.to_string()))?;

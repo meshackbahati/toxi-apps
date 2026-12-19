@@ -28,7 +28,7 @@ fn bearer(req: &Request) -> String {
         .to_string()
 }
 
-/// POST /auth/register — create an author.
+/// POST /auth/register, create an author.
 pub async fn register(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: Credentials = req.json().await?;
@@ -38,7 +38,7 @@ pub async fn register(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "id": id }))
 }
 
-/// POST /auth/login — return a JWT.
+/// POST /auth/login, return a JWT.
 pub async fn login(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: Credentials = req.json().await?;
@@ -48,7 +48,7 @@ pub async fn login(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "token": token }))
 }
 
-/// POST /posts — publish as the token owner.
+/// POST /posts, publish as the token owner.
 pub async fn publish(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let token = bearer(&req);
@@ -62,7 +62,7 @@ pub async fn publish(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "id": id }))
 }
 
-/// GET /write — publish form.
+/// GET /write, publish form.
 pub async fn form(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let mut ctx = toxi_template::Context::new();
@@ -82,7 +82,7 @@ pub struct PublishForm {
     body: String,
 }
 
-/// POST /write — first publish creates the account, then the post.
+/// POST /write, first publish creates the account, then the post.
 pub async fn submit(
     State(state): State<Arc<AppState>>,
     Form(form): Form<PublishForm>,

@@ -1,4 +1,4 @@
-# todo — Guide
+# todo, Guide
 
 Todos over REST, plus the framework GraphQL schema mounted live with
 its playground. API group: no UI.
@@ -12,7 +12,7 @@ cargo run
 
 Listens on `http://localhost:3004`. Environment:
 
-- `TODO_DB` — sqlite URL, default `sqlite:todo.db`.
+- `TODO_DB`: sqlite URL, default `sqlite:todo.db`.
 
 ## Try it
 

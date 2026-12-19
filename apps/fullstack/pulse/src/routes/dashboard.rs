@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 
-/// GET / — dashboard table of per-route counters.
+/// GET /, dashboard table of per-route counters.
 pub async fn dashboard(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let snapshot = toxi_utils::metrics::GLOBAL_METRICS.get_snapshot();
@@ -36,7 +36,7 @@ pub async fn dashboard(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /metrics — Prometheus text for scrapers.
+/// GET /metrics, Prometheus text for scrapers.
 pub async fn prometheus(_req: Request) -> Result<Response> {
     let body = toxi_utils::metrics::render_prometheus();
     let res = http::Response::builder()
@@ -46,12 +46,12 @@ pub async fn prometheus(_req: Request) -> Result<Response> {
     Ok(toxi_core::ToxiResponse::new(res))
 }
 
-/// GET /api/status — liveness plus build identity.
+/// GET /api/status, liveness plus build identity.
 pub async fn api_status(_req: Request) -> Result<Response> {
     Ok(json_response!({ "status": "online", "app": "pulse" }))
 }
 
-/// GET /health — minimal warmth probe.
+/// GET /health, minimal warmth probe.
 pub async fn health_check(_req: Request) -> Result<Response> {
     Ok(Response::text("OK"))
 }

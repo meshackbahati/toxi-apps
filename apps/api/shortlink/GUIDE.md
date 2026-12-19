@@ -1,4 +1,4 @@
-# shortlink — Guide
+# shortlink, Guide
 
 Cache-first URL shortener. Shows database persistence, in-memory
 caching, per-caller rate limiting, and redirect responses. API group:
@@ -13,7 +13,7 @@ cargo run
 
 Listens on `http://localhost:3001`. Environment:
 
-- `SHORTLINK_DB` — sqlite URL, default `sqlite:shortlink.db`.
+- `SHORTLINK_DB`: sqlite URL, default `sqlite:shortlink.db`.
 
 ## Try it
 

@@ -12,7 +12,7 @@
 ## Routing
 
 ```rust
-// Rocket — attribute-based
+// Rocket, attribute-based
 #[get("/users/<id>")]
 fn get_user(id: u64) -> Json<User> { ... }
 
@@ -21,7 +21,7 @@ fn create_user(user: Json<NewUser>) -> Json<User> { ... }
 ```
 
 ```rust
-// Toxi — method-chaining
+// Toxi, method-chaining
 Router::new()
     .get("/users/:id", get_user)
     .post("/users", create_user)
@@ -65,7 +65,7 @@ fn submit_json(data: Json<Payload>) -> String { ... }
 ```
 
 ```rust
-// Toxi — nearly identical
+// Toxi, nearly identical
 Router::new()
     .post("/form", |form: Form<FormData>| async { "ok" })
     .post("/json", |data: Json<Payload>| async { "ok" });
@@ -105,7 +105,7 @@ rocket::build().register("/", catchers![not_found])
 ```
 
 ```rust
-// Toxi — early return with framework errors
+// Toxi, early return with framework errors
 async fn handler() -> Result<&'static str, toxi::Error> {
     Err(toxi::Error::NotFound("Resource not found".into()))
 }
@@ -124,7 +124,7 @@ impl Fairing for Logger {
 ```
 
 ```rust
-// Toxi — Tower layer
+// Toxi, Tower layer
 use tower_http::trace::TraceLayer;
 
 Router::new()
@@ -168,4 +168,4 @@ async fn main() {
 - Rocket uses `{id}` or `<id>` in routes; Toxi uses `:id`.
 - Toxi handlers must be `async fn`; Rocket supports sync handlers.
 - Rocket's form/query/JSON extractors map directly to Toxi equivalents.
-- No need for Rocket's `build` / `launch` ceremony — just `toxi::serve`.
+- No need for Rocket's `build` / `launch` ceremony, just `toxi::serve`.

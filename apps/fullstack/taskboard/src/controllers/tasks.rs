@@ -20,14 +20,14 @@ fn id_of(req: &Request) -> String {
         .to_string()
 }
 
-/// GET /tasks — my tasks, newest first.
+/// GET /tasks, my tasks, newest first.
 pub async fn list(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;
     Ok(json_response!({ "tasks": tasks::list(&state.db, &claims.sub).await? }))
 }
 
-/// POST /tasks — create one and announce it on the bus.
+/// POST /tasks, create one and announce it on the bus.
 pub async fn create(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;
@@ -41,14 +41,14 @@ pub async fn create(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "task": task }))
 }
 
-/// GET /tasks/:id — one of my tasks.
+/// GET /tasks/:id, one of my tasks.
 pub async fn get(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;
     Ok(json_response!({ "task": tasks::one(&state.db, &id_of(&req), &claims.sub).await? }))
 }
 
-/// PUT /tasks/:id — partial update.
+/// PUT /tasks/:id, partial update.
 pub async fn update(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;
@@ -60,7 +60,7 @@ pub async fn update(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "id": id_of(&req) }))
 }
 
-/// DELETE /tasks/:id — remove one task.
+/// DELETE /tasks/:id, remove one task.
 pub async fn delete(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let claims = auth::authenticate(&mut req, &state.jwt).await?;

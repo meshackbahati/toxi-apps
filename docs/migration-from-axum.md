@@ -12,7 +12,7 @@
 | No built-in auth | `toxi::auth` |
 | No built-in ORM | `toxi::db` ORM & `DbPool` |
 
-**Migration from Axum is the easiest — Toxi's API is directly inspired by Axum.**
+**Migration from Axum is the easiest, Toxi's API is directly inspired by Axum.**
 
 ## Router
 
@@ -26,7 +26,7 @@ Router::new()
 ```
 
 ```rust
-// Toxi — near-identical syntax
+// Toxi, near-identical syntax
 use toxi::Router;
 
 Router::new()
@@ -52,7 +52,7 @@ async fn handler(
 ```
 
 ```rust
-// Toxi — identical extractors
+// Toxi, identical extractors
 use toxi::extract::{Path, Query, Json, State};
 use std::sync::Arc;
 
@@ -68,7 +68,7 @@ async fn handler(
 
 ## State
 
-Both use `State<Arc<AppState>>`. No structural difference — just change the import path.
+Both use `State<Arc<AppState>>`. No structural difference, just change the import path.
 
 ```rust
 // Axum
@@ -88,7 +88,7 @@ Both share the Tower ecosystem. Code is portable as-is.
 use tower::ServiceBuilder;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
-// Works in both Axum and Toxi — identical API
+// Works in both Axum and Toxi, identical API
 let mut app = Router::new();
 app.layer(ServiceBuilder::new()
     .layer(CorsLayer::permissive())
@@ -101,8 +101,8 @@ app.layer(ServiceBuilder::new()
 Axum has no built-in templating. In Toxi, you get it out of the box:
 
 ```rust
-// Axum — you needed extra crates (minijinja, tera, handlebars)
-// Toxi — built-in
+// Axum, you needed extra crates (minijinja, tera, handlebars)
+// Toxi, built-in
 use toxi::template::TemplateContext;
 
 async fn index(ctx: TemplateContext) -> String {
@@ -113,7 +113,7 @@ async fn index(ctx: TemplateContext) -> String {
 ## Database (New in Toxi)
 
 ```rust
-// Axum — manual pool setup and state management
+// Axum, manual pool setup and state management
 use sqlx::PgPool;
 
 let pool = PgPool::connect("...").await.unwrap();
@@ -121,7 +121,7 @@ let app = Router::new().with_state(Arc::new(AppState { pool }));
 ```
 
 ```rust
-// Toxi — built-in DbPool with ORM support
+// Toxi, built-in DbPool with ORM support
 use toxi::db::DbPool;
 
 let pool = DbPool::connect("sqlite://db.sqlite").await.unwrap();

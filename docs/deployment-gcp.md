@@ -18,7 +18,7 @@ gcloud run deploy toxi-app \
   --memory 512Mi \
   --cpu 1
 ```
-Cloud Run injects `PORT` automatically — Toxi reads `$PORT`.
+Cloud Run injects `PORT` automatically, Toxi reads `$PORT`.
 
 ## GKE (Kubernetes)
 
@@ -183,7 +183,7 @@ let app = LoggerLayer::new()
     .with_request_id(true);
 ```
 
-## `toxi.toml` — Production Example
+## `toxi.toml`: Production Example
 
 ```toml
 [server]

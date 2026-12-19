@@ -21,7 +21,7 @@ fn code_of(req: &Request) -> String {
         .to_string()
 }
 
-/// POST /links — create a short link.
+/// POST /links, create a short link.
 pub async fn create(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: CreateLink = req.json().await?;
@@ -32,7 +32,7 @@ pub async fn create(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "code": code, "url": body.url }))
 }
 
-/// GET /:code — redirect to the target, rate-limited per caller.
+/// GET /:code, redirect to the target, rate-limited per caller.
 pub async fn redirect(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let code = code_of(&req);
@@ -65,13 +65,13 @@ fn redirect_to(url: &str) -> Result<Response> {
     Ok(toxi_core::ToxiResponse::new(res))
 }
 
-/// GET /links — newest first.
+/// GET /links, newest first.
 pub async fn list(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     Ok(json_response!({ "links": links::list(&state.db).await? }))
 }
 
-/// GET /stats — totals plus cache hits.
+/// GET /stats, totals plus cache hits.
 pub async fn stats(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let (n, h) = links::counts(&state.db).await?;

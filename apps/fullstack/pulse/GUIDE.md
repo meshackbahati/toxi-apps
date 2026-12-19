@@ -1,4 +1,4 @@
-# pulse — Guide
+# pulse, Guide
 
 Request metrics dashboard. Shows the utils crate plus a hand-written
 tower middleware. Fullstack group: the dashboard is rendered HTML,

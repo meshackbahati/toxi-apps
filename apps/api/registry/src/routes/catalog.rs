@@ -21,7 +21,7 @@ fn id_of(req: &Request) -> String {
         .to_string()
 }
 
-/// GET /authors — all authors via the derived query.
+/// GET /authors, all authors via the derived query.
 pub async fn authors(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let list = Author::all(&state.db)
@@ -30,7 +30,7 @@ pub async fn authors(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "authors": list }))
 }
 
-/// POST /authors — validate, then insert.
+/// POST /authors, validate, then insert.
 pub async fn create_author(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: CreateAuthor = req.json().await?;
@@ -50,7 +50,7 @@ pub async fn create_author(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "author": author }))
 }
 
-/// GET /books — all books via the derived query.
+/// GET /books, all books via the derived query.
 pub async fn books(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let list = Book::all(&state.db)
@@ -59,7 +59,7 @@ pub async fn books(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "books": list }))
 }
 
-/// POST /books — validate, then insert.
+/// POST /books, validate, then insert.
 pub async fn create_book(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: CreateBook = req.json().await?;
@@ -77,7 +77,7 @@ pub async fn create_book(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "book": book }))
 }
 
-/// GET /authors/:id/books — books for one author, filtered query.
+/// GET /authors/:id/books, books for one author, filtered query.
 pub async fn author_books(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let id: i64 = id_of(&req)

@@ -74,7 +74,7 @@ pub async fn health_check() -> Result<Response> {
 }
 ```
 
-Register the target group with stickiness *disabled* — Toxi is stateless.
+Register the target group with stickiness *disabled*, Toxi is stateless.
 
 ## WebSocket Support with ALB
 
@@ -148,10 +148,10 @@ Configure `RUST_LOG=info` and stream to CloudWatch via the `awslogs` driver (see
 
 - Set CPU target tracking at 70% average utilization.
 - Configure step scaling on ALB `RequestCountPerTarget` > 5000.
-- Use a lifecycle hook for graceful shutdown — Toxi catches `SIGTERM` and drains connections.
+- Use a lifecycle hook for graceful shutdown, Toxi catches `SIGTERM` and drains connections.
 - Keep Toxi processes stateless (session data in Redis/ElastiCache).
 
-## `toxi.toml` — Production Example
+## `toxi.toml`: Production Example
 
 ```toml
 [server]

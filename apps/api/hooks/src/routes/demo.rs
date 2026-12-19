@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::AppState;
 
-/// GET /demo — run PreRequest hooks, report counts.
+/// GET /demo, run PreRequest hooks, report counts.
 pub async fn demo(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let path = req.uri().path().to_string();
@@ -40,7 +40,7 @@ pub async fn demo(mut req: Request) -> Result<Response> {
     }
 }
 
-/// POST /maintenance — flip the short-circuit flag.
+/// POST /maintenance, flip the short-circuit flag.
 pub async fn maintenance(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let before = state.maintenance.load(Ordering::Relaxed);
@@ -48,7 +48,7 @@ pub async fn maintenance(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "maintenance": !before }))
 }
 
-/// GET /plugins — registered plugin info.
+/// GET /plugins, registered plugin info.
 pub async fn list(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let plugins = state.manager.list_plugins();

@@ -1,4 +1,4 @@
-# pastebin — Guide
+# pastebin, Guide
 
 Store raw pastes, serve sanitized previews. Shows the security crate
 plus rendered pages. Fullstack group: the index form posts from the page.
@@ -12,7 +12,7 @@ cargo run
 
 Listens on `http://localhost:3006`. Environment:
 
-- `PASTEBIN_DB` — sqlite URL, default `sqlite:pastebin.db`.
+- `PASTEBIN_DB`: sqlite URL, default `sqlite:pastebin.db`.
 
 ## Try it
 

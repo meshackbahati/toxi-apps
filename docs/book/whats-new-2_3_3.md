@@ -11,7 +11,7 @@ This release is fully backwards-compatible. Existing `[env]` tables and `.env` f
 Previously, every environment variable had to live inside a single flat `[env]` table:
 
 ```toml
-# Before — everything in one place
+# Before, everything in one place
 [env]
 GOOGLE_CLIENT_ID     = "abc-123"
 GOOGLE_CLIENT_SECRET = "secret-xyz"
@@ -75,7 +75,7 @@ region   = "us-east-1"        # → AWS_S3_REGION
 from_email = "noreply@my.app" # → AWS_SES_FROM_EMAIL
 ```
 
-You can nest as deeply as needed — every level adds another `_SEGMENT` to the variable name.
+You can nest as deeply as needed, every level adds another `_SEGMENT` to the variable name.
 
 ### Strategy 4: `.env` File (unchanged)
 
@@ -188,11 +188,11 @@ Any root-level TOML table that is **not** one of the known config sections is tr
 
 The `toxi new` template for fullstack projects now includes:
 
-- **SVG logo** at `public/images/toxi.svg` — used as the favicon and displayed on the welcome page
-- **Favicon link** in `templates/index.html` — points to `/images/toxi.svg`
-- **Comprehensive comments** in all generated files — every `mod.rs`, `main.rs`, route file, CSS, JS, and HTML template includes inline documentation explaining what each piece does and how to extend it
+- **SVG logo** at `public/images/toxi.svg`: used as the favicon and displayed on the welcome page
+- **Favicon link** in `templates/index.html`: points to `/images/toxi.svg`
+- **Comprehensive comments** in all generated files, every `mod.rs`, `main.rs`, route file, CSS, JS, and HTML template includes inline documentation explaining what each piece does and how to extend it
 
-The logo is a plain static file. Delete it or replace it with your own — the HTML will still work, it will just show a broken image until you add a replacement.
+The logo is a plain static file. Delete it or replace it with your own, the HTML will still work, it will just show a broken image until you add a replacement.
 
 ---
 

@@ -4,7 +4,7 @@ use toxi::prelude::*;
 use toxi::json_response;
 use toxi_core::request::RequestExt;
 
-/// POST /hook — echo the JSON body back with a timestamp.
+/// POST /hook, echo the JSON body back with a timestamp.
 pub async fn hook(mut req: Request) -> Result<Response> {
     let body: serde_json::Value = req.json().await?;
     Ok(json_response!({

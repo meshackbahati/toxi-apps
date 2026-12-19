@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::services::uploads;
 use crate::AppState;
 
-/// POST /uploads?name=... — save the raw body as a file.
+/// POST /uploads?name=..., save the raw body as a file.
 pub async fn upload(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let _ = state;
@@ -28,7 +28,7 @@ pub async fn upload(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "file": stored, "bytes": bytes.len() }))
 }
 
-/// GET /uploads/:name — serve a stored file.
+/// GET /uploads/:name, serve a stored file.
 pub async fn download(req: Request) -> Result<Response> {
     let name = req
         .extensions()

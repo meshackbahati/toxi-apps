@@ -1,4 +1,4 @@
-# taskboard — Guide
+# taskboard, Guide
 
 Task management API with real auth, sqlite persistence, uploads,
 long-poll events, templates, and an OpenAPI spec. Every framework
@@ -14,9 +14,9 @@ cargo run
 Listens on `http://localhost:3000`. Run from this directory: templates,
 migrations, and uploads resolve relative to it. Environment:
 
-- `TASKBOARD_DB` — sqlite URL, default `sqlite:taskboard.db`.
-- `TASKBOARD_JWT` — signing secret, default `taskboard-dev-secret`.
-- `TOXI_ENV=production` — disables debug error pages.
+- `TASKBOARD_DB`: sqlite URL, default `sqlite:taskboard.db`.
+- `TASKBOARD_JWT`: signing secret, default `taskboard-dev-secret`.
+- `TOXI_ENV=production`: disables debug error pages.
 
 ## Try it
 

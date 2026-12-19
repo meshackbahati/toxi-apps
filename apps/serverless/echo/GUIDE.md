@@ -1,4 +1,4 @@
-# echo — Guide
+# echo, Guide
 
 Serverless-style webhook: one stateless handler plus a warmth probe.
 Serverless group: no state, no UI, cold-start fast.

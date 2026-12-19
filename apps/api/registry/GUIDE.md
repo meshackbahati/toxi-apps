@@ -1,4 +1,4 @@
-# registry — Guide
+# registry, Guide
 
 Authors and books through `#[derive(Model)]`. Shows the macros crate:
 table mapping, validation, and typed queries from plain structs.
@@ -13,7 +13,7 @@ cargo run
 
 Listens on `http://localhost:3009`. Environment:
 
-- `REGISTRY_DB` — sqlite URL, default `sqlite:registry.db`.
+- `REGISTRY_DB`: sqlite URL, default `sqlite:registry.db`.
 
 ## Try it
 

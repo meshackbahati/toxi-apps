@@ -19,7 +19,7 @@ az webapp config appsettings set \
   --name toxi-app \
   --settings TOXI_ENV=production RUST_LOG=info DATABASE_URL="<connection-string>"
 ```
-App Service sets `PORT=8080` automatically — ensure your binary listens on the port passed via `PORT`.
+App Service sets `PORT=8080` automatically, ensure your binary listens on the port passed via `PORT`.
 
 ## AKS (Azure Kubernetes)
 
@@ -171,7 +171,7 @@ let app = LoggerLayer::new()
     .with_request_id(true);
 ```
 
-## `toxi.toml` — Production Example
+## `toxi.toml`: Production Example
 
 ```toml
 [server]

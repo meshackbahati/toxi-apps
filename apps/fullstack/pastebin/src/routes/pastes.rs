@@ -35,7 +35,7 @@ fn row_paste(row: &sqlx::any::AnyRow) -> Result<Paste> {
     })
 }
 
-/// GET /pastes — newest first, with previews.
+/// GET /pastes, newest first, with previews.
 pub async fn list(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let rows = state
@@ -50,7 +50,7 @@ pub async fn list(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "pastes": pastes }))
 }
 
-/// POST /pastes — store raw, serve sanitized.
+/// POST /pastes, store raw, serve sanitized.
 pub async fn create(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let body: CreatePaste = req.json().await?;
@@ -76,7 +76,7 @@ pub async fn create(mut req: Request) -> Result<Response> {
     Ok(json_response!({ "paste": paste }))
 }
 
-/// GET /pastes/:id — rendered page with the sanitized preview.
+/// GET /pastes/:id, rendered page with the sanitized preview.
 pub async fn view(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let paste = one(&state, &id_of(&req)).await?;
@@ -91,7 +91,7 @@ pub async fn view(mut req: Request) -> Result<Response> {
     Ok(Response::html(html))
 }
 
-/// GET /pastes/:id/raw — the original bytes, HTML-escaped.
+/// GET /pastes/:id/raw, the original bytes, HTML-escaped.
 pub async fn raw(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let paste = one(&state, &id_of(&req)).await?;
