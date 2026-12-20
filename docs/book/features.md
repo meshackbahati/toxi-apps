@@ -338,19 +338,31 @@ async fn sse_example(_req: Request) -> Result<Response> {
 - Multiple storage backends (local, S3, etc.)
 - Streaming uploads for large files
 
+Needs the `multipart` feature.
+
 ```rust,ignore
 use toxi::prelude::*;
 
-async fn upload_handler(_req: Request) -> Result<Response> {
-    // In a real implementation, handle multipart form data
-    // and save files to configured storage backend
-    
-    Ok(json_response!({
-        "status": "uploaded",
-        "files": []
-    }))
+async fn upload_handler(mut form: Multipart) -> Result<Response> {
+    let mut saved = Vec::new();
+
+    while let Some(field) = form.next_field().await? {
+        // save_in writes under a name with no directory part, so the
+        // client chooses the characters and never the destination.
+        if field.file_name().is_some() {
+            let path = field.save_in("uploads").await?;
+            saved.push(path.display().to_string());
+        }
+    }
+
+    Ok(json_response!({ "status": "uploaded", "files": saved }))
 }
 ```
+
+A field's bytes arrive in chunks, so `save_in` never holds the file in
+memory. `Field::chunk` hands them over one at a time for anything else;
+`Field::text` and `Field::bytes` collect a field whose size is bounded by
+`Limits`. The server's `with_body_limit` governs the request as a whole.
 
 ### 11. Security Features
 - Rate limiting
