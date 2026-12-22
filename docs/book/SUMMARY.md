@@ -27,6 +27,7 @@
 - [Authentication](./authentication.md)
 - [Templates](./templates.md)
 - [Features](./features.md)
+- [File Uploads](./uploads.md)
 - [File Storage](./storage.md)
 - [Background Jobs](./jobs.md)
 - [Real-time Features](./realtime.md)
