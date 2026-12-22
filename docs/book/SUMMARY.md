@@ -48,6 +48,7 @@
 - [Toxi Complete Handbook](./toxi-complete-handbook.md)
 
 # Deployment
+- [Upgrading to 4.0](./upgrading-to-4.md)
 - [Migration and Adoption](./migration-adoption.md)
 - [Socket.IO Bridge Adapter](./migration-guides/socketio-bridge.md)
 - [Sequelize to Toxi Cookbook](./migration-guides/sequelize-to-toxi.md)

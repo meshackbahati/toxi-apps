@@ -1,6 +1,6 @@
-# Migrating from Oxidite 2.x to Toxi 3.0
+# Migrating from Oxidite 2.x to Toxi
 
-Oxidite has been renamed to **Toxi**. This guide covers the changes you need to make to migrate an existing Oxidite 2.x project to Toxi 3.0.
+Oxidite has been renamed to **Toxi**. This guide covers the changes you need to make to migrate an existing Oxidite 2.x project to Toxi. It lands you on the 4 series; for the API changes between Toxi 3.x and 4.0 see [Upgrading to 4.0](upgrading-to-4.md).
 
 ## Dependency changes
 
@@ -17,11 +17,11 @@ oxidite-auth = "2.3"
 
 # After
 [dependencies]
-toxi = "3.0"
-toxi-core = "3.0"
-toxi-cli = "3.0"
-toxi-db = "3.0"
-toxi-auth = "3.0"
+toxi = "4.0"
+toxi-core = "4.0"
+toxi-cli = "4.0"
+toxi-db = "4.0"
+toxi-auth = "4.0"
 ```
 
 ## Import paths
@@ -100,16 +100,16 @@ toxi migrate
 The installed binary is now `toxi`. Install it with:
 
 ```bash
-cargo install toxi-cli --version 3.0
+cargo install toxi-cli --version 4.0
 ```
 
 ## Version
 
-Update your version references from `2.x` to `3.0`:
+Update your version references from `2.x` to `4.0`:
 
 ```toml
 [dependencies]
-toxi = "3.0"
+toxi = "4.0"
 ```
 
 ## What hasn't changed

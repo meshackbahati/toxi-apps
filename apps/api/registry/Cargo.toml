@@ -7,9 +7,9 @@ description = "ORM derive macros over sqlite on Toxi"
 license = "Apache-2.0"
 
 [dependencies]
-toxi = { version = "3", features = ["full"] }
-toxi-core = "3"
-toxi-macros = "3"
+toxi = { version = "4", features = ["full"] }
+toxi-core = "4.0"
+toxi-macros = "4.0"
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

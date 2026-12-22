@@ -49,7 +49,7 @@ If you prefer to add Toxi to an existing project manually, add it to your `Cargo
 
 ```toml
 [dependencies]
-toxi = { version = "3.2", default-features = false, features = ["database", "auth"] }
+toxi = { version = "4", default-features = false, features = ["database", "auth"] }
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 ```

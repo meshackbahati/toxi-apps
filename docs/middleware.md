@@ -21,7 +21,7 @@ Middleware components are included with the core framework:
 
 ```toml
 [dependencies]
-toxi = "3.0"
+toxi = "4.0"
 ```
 
 ## Middleware Layers

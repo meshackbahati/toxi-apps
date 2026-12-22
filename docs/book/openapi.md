@@ -8,7 +8,7 @@ To enable OpenAPI support, add the `openapi` feature to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-toxi = { version = "3.1", features = ["full", "openapi"] }
+toxi = { version = "4", features = ["full", "openapi"] }
 ```
 
 ## Configuration

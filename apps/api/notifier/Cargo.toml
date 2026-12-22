@@ -7,10 +7,10 @@ description = "Queued welcome emails on Toxi"
 license = "Apache-2.0"
 
 [dependencies]
-toxi = { version = "3", features = ["full"] }
-toxi-core = "3"
-toxi-queue = "3"
-toxi-mail = "3"
+toxi = { version = "4", features = ["full"] }
+toxi-core = "4.0"
+toxi-queue = "4.0"
+toxi-mail = "4.0"
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

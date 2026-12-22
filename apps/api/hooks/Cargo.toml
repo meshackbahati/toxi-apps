@@ -7,8 +7,8 @@ description = "In-process plugin hooks on Toxi"
 license = "Apache-2.0"
 
 [dependencies]
-toxi = { version = "3", features = ["full"] }
-toxi-core = "3"
+toxi = { version = "4", features = ["full"] }
+toxi-core = "4.0"
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -16,4 +16,4 @@ async-trait = "0.1"
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
-toxi-plugin = "3"
+toxi-plugin = "4.0"
