@@ -67,8 +67,9 @@ A named `async fn` with a declared return type is unaffected.
 ## Authorization checks return `Granted`
 
 `RequireRole::check` and `RequirePermission::check` return `Granted` rather than
-`bool`. `#[must_use]` on a `ToxiResult<bool>` is lost the moment `?` unwraps it,
-so `guard.check(&req).await?;` used to compile and discard the answer.
+`bool`. A `#[must_use]` on `ToxiResult<bool>` stops applying the moment `?`
+unwraps it, so `guard.check(&req).await?;` compiles and throws the answer away.
+`Granted` carries the attribute past the `?`.
 
 ```rust
 // refuses the request
@@ -143,6 +144,14 @@ whitespace, an over-long chunk extension, and trailers past 8 KiB. An oversized
 An unset `TOXI_ENV` means production. The debug error page, which carries the
 internal error, is served only when `TOXI_ENV=development`, which `toxi dev`
 sets for you.
+
+## The exhaustive list
+
+This guide covers what most applications hit. The complete table, every
+signature that changed and every behaviour that changed with it, is
+[BREAKING-4.0.0.md](https://github.com/toxi-rs/toxi/blob/main/BREAKING-4.0.0.md)
+in the facade repository. Each crate's own CHANGELOG carries the reasoning
+and the measurements behind its entries.
 
 ## Smaller things
 
