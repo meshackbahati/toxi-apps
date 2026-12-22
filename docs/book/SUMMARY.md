@@ -14,6 +14,7 @@
 - [Responses](./responses.md)
 - [Extractors](./extractors.md)
 - [Middleware](./middleware.md)
+- [Configuration](./configuration.md)
 - [Architecture](./architecture.md)
 - [Framework Guide](./framework-guide.md)
 - [Handler and Service Patterns](./handler-patterns.md)
@@ -29,6 +30,7 @@
 - [File Storage](./storage.md)
 - [Background Jobs](./jobs.md)
 - [Real-time Features](./realtime.md)
+- [gRPC](./grpc.md)
 - [Observability](./observability.md)
 - [API Versioning](./versioning.md)
 
