@@ -31,6 +31,7 @@
 - [Background Jobs](./jobs.md)
 - [Real-time Features](./realtime.md)
 - [gRPC](./grpc.md)
+- [Serverless](./serverless.md)
 - [Observability](./observability.md)
 - [API Versioning](./versioning.md)
 
