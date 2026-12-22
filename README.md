@@ -60,3 +60,17 @@ tokio = { version = "1", features = ["full"] }
 cd apps/fullstack/taskboard
 cargo run
 ```
+
+The 4 series is not on crates.io yet, so until it is, point the toxi
+dependencies at the repositories. A `.cargo/config.toml` beside the app's
+manifest does it without touching the manifest itself:
+
+```toml
+[patch.crates-io]
+toxi = { git = "https://github.com/toxi-rs/toxi", branch = "main" }
+toxi-core = { git = "https://github.com/toxi-rs/toxi-core", branch = "main" }
+toxi-config = { git = "https://github.com/toxi-rs/toxi-config", branch = "main" }
+```
+
+Add a line for every other `toxi-*` the app depends on. Once 4.0.0 is
+published the file comes out and `cargo run` is the whole story again.

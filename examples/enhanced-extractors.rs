@@ -1,5 +1,5 @@
 // Example: Demonstration of enhanced extractors in Toxi
-// Shows the new Form, Cookies, and Body extractors
+// Shows the Form, Cookies, and RawBody extractors
 
 use toxi::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -162,7 +162,7 @@ async fn show_webhook_info(_req: ToxiRequest) -> Result<ToxiResponse> {
         <body>
             <h1>Webhook Endpoint Info</h1>
             <p>This endpoint expects POST requests with raw body data.</p>
-            <p>Try sending a POST request with some raw data to /webhook to see the Body extractor in action.</p>
+            <p>Try sending a POST request with some raw data to /webhook to see the RawBody extractor in action.</p>
         </body>
         </html>
         "#
@@ -170,7 +170,7 @@ async fn show_webhook_info(_req: ToxiRequest) -> Result<ToxiResponse> {
 }
 
 // POST /webhook - Process webhook with raw body
-async fn process_webhook(Body(raw_body): Body<String>) -> Result<ToxiResponse> {
+async fn process_webhook(RawBody(raw_body): RawBody<String>) -> Result<ToxiResponse> {
     println!("Received webhook with body length: {}", raw_body.len());
     println!("Raw body: {}", raw_body);
     

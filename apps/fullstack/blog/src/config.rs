@@ -20,8 +20,18 @@ pub fn load() -> Result<Settings> {
         host: config.server.host.clone(),
         port: config.server.port,
         db_url: config.database.url.clone(),
-        jwt_secret: config
-            .get::<String>("BLOG_JWT")
-            .unwrap_or_else(|| "blog-dev-secret".to_string()),
+        jwt_secret: jwt_secret(&config)?,
     })
+}
+
+/// The signing key. A development default is a convenience locally and a
+/// published secret anywhere else, so production has to set it.
+fn jwt_secret(config: &Config) -> Result<String> {
+    match config.var("BLOG_JWT") {
+        Some(secret) => Ok(secret),
+        None if config.is_production() => Err(Error::InternalServerError(
+            "BLOG_JWT is not set".to_string(),
+        )),
+        None => Ok("blog-dev-secret".to_string()),
+    }
 }
