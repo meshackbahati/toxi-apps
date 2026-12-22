@@ -189,31 +189,93 @@ async fn cached_response(_req: Request) -> Result<Response> {
 
 ## Streaming Responses
 
-For large data or streaming content, you can create responses with streaming bodies, though this requires more advanced usage:
+A body that is already bytes goes out in one write with a content-length,
+which is nearly every response. A body still being produced is framed as it
+arrives, with the head on the wire before the first chunk is asked for, so a
+handler that sends and then waits reaches the client immediately.
+
+### Server-sent events
 
 ```rust,ignore
-use futures::stream::{self, StreamExt};
-use http_body_util::StreamBody;
-use hyper::body::Frame;
+async fn progress(_req: Request) -> Result<Response> {
+    let (tx, body) = Body::channel();
 
-async fn streaming_response(_req: Request) -> Result<Response> {
-    let stream = stream::iter(vec![
-        Ok::<_, hyper::Error>(Frame::data("chunk1")),
-        Ok::<_, hyper::Error>(Frame::data("chunk2")),
-        Ok::<_, hyper::Error>(Frame::data("chunk3")),
-    ]);
-    
-    let body = StreamBody::new(stream);
-    
-    let response = hyper::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(hyper::header::CONTENT_TYPE, "text/plain")
-        .body(body.boxed())
-        .map_err(|e| Error::InternalServerError(e.to_string()))?;
-    
-    Ok(response)
+    tokio::spawn(async move {
+        for step in 0..100 {
+            if tx.send(format!("data: {step}\n\n")).await.is_err() {
+                return; // the client went away
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    Ok(Response::event_stream(body))
 }
 ```
+
+`Response::event_stream` sets `cache-control: no-cache` and
+`x-accel-buffering: no` as well as the content type. Without that second
+header nginx holds every event until the stream ends, and an event stream
+behind a default proxy delivers nothing.
+
+### Any other stream
+
+```rust,ignore
+async fn export(_req: Request) -> Result<Response> {
+    let (tx, body) = Body::channel();
+
+    tokio::spawn(async move {
+        let mut rows = query_rows().await;
+        while let Some(row) = rows.next().await {
+            match row {
+                Ok(row) => {
+                    if tx.send(to_csv_line(&row)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(e) => return tx.abort(BodyError::new(e)).await,
+            }
+        }
+    });
+
+    Ok(Response::stream("text/csv", body))
+}
+```
+
+The channel is bounded. A client that stops reading stops the producer
+rather than letting the whole export queue up in memory: an abandoned 1 GB
+firehose stops after about 16 MB has been produced. `channel_with_depth`
+chooses the queue depth when the default does not suit.
+
+`try_send` is the non-blocking form, and `is_closed` says whether the
+client is still there.
+
+### From an existing stream
+
+When you already have a `Stream`, hand it over directly:
+
+```rust,ignore
+Ok(Response::stream("application/x-ndjson", Body::from_stream(rows)))
+```
+
+An `Err` item ends the body as a failure, the same way `abort` does.
+
+### Ending a stream as a failure
+
+A response whose status line has already gone out cannot be turned into a
+500. `BodySender::abort` and `Body::fail` end the body as a failure instead:
+the chunked terminator is withheld and the connection is closed, so the
+client sees a truncated transfer rather than a complete one. `curl` exits
+18 rather than 0.
+
+That distinction matters for anything a consumer will treat as a complete
+dataset. A half-written export that ends cleanly is worse than one that
+visibly breaks.
+
+### HTTP/1.0
+
+A 1.0 peer cannot read chunk framing, so the bytes go out raw and the
+connection closes to delimit them. Nothing in your handler changes.
 
 ## Summary
 

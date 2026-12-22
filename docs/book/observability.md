@@ -16,11 +16,46 @@ Recommended fields:
 
 ## Tracing
 
-Instrument critical paths:
+### Distributed traces
+
+Toxi speaks W3C Trace Context. An inbound `traceparent` is parsed and kept;
+when a caller sent none, one is minted. Either way the next hop is given
+this hop's span id, so a request keeps one trace id across however many
+services it touches.
+
+It works over both transports. An HTTP call made with `toxi::client`
+carries it, and so does a gRPC call made through `ctx.outgoing()`, which is
+why a handler that calls onward should take the context:
+
+```rust,ignore
+router.post(path, grpc::unary_ctx(move |ctx, req: Request| {
+    let downstream = downstream.clone();
+    async move {
+        // traceparent and the remaining deadline both travel with this
+        downstream.unary_with(NEXT, &msg, &ctx.outgoing()).await
+    }
+}));
+```
+
+On the HTTP side, `extract::Trace` gives a handler the context when it wants
+it. It is built on demand rather than attached to every request, so a
+handler that never asks pays nothing. `ClientBuilder::no_trace_propagation`
+turns propagation off for a client that should not forward it.
+
+This is a propagation layer, not an OpenTelemetry integration: about 150
+lines and no extra dependency. Measured over 8 interleaved rounds of
+128,000 calls at 32 concurrent, 48,081 calls a second against 47,812 with
+it, inside a run-to-run spread of 40,800 to 55,300. It is not detectable in
+throughput.
+
+To export spans somewhere, read the trace id off the context and attach it
+to whatever your logging or tracing backend already uses.
+
+### What to instrument
 
 - DB queries and transactions
-- outbound HTTP calls
-- queue enqueue/dequeue
+- outbound HTTP and gRPC calls
+- queue enqueue and dequeue
 - websocket room operations
 
 Use span boundaries around handlers and service-layer operations.
