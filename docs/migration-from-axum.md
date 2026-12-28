@@ -8,11 +8,11 @@
 | `axum::Router` | `toxi::Router` |
 | `axum::extract::*` | `toxi::extract::*` |
 | `axum::response::*` | `toxi::Response` and its constructors |
-| No built-in templates | `toxi::template::TemplateContext` |
-| No built-in auth | `toxi::auth` |
-| No built-in ORM | `toxi::db` ORM & `DbPool` |
+| a templating crate | `toxi::template::TemplateContext` |
+| an auth crate | `toxi::auth` |
+| an ORM or sqlx | `toxi::db` ORM & `DbPool` |
 
-**Migration from Axum is the easiest, Toxi's API is directly inspired by Axum.**
+Both build on `http` types and Tower, so handlers, extractors and state map closely. The differences are below.
 
 ## Router
 
@@ -131,9 +131,9 @@ let app = ServiceBuilder::new()
 let server = Server::new(app).with_cors(CorsConfig::permissive());
 ```
 
-## Templates (New in Toxi)
+## Templates
 
-Axum has no built-in templating; you add a crate such as minijinja, tera or handlebars. Toxi ships one:
+Templates come with Toxi, in `toxi::template`:
 
 ```rust
 use toxi::{AnyResult, Response, State};
@@ -147,7 +147,7 @@ async fn index(State(templates): State<TemplateContext>) -> AnyResult<Response> 
 }
 ```
 
-## Database (New in Toxi)
+## Database
 
 ```rust,ignore
 // Axum code, shown for comparison.
@@ -186,15 +186,15 @@ router.get("/", handler);
 | `(StatusCode, Json<T>)` | `Response::json(val).with_status(StatusCode)` |
 | `Response` | `Response` (both built on `http::Response`) |
 
-## What You Gain
+## Where the rest lives
 
-| Feature | Axum | Toxi |
-|---------|------|------|
-| Templating | External crate | Built-in `TemplateContext` |
-| Auth / JWT | External crate | Built-in `toxi::auth` |
-| ORM / Migrations | External crate | Built-in `toxi::db` with derive macros |
-| CLI scaffolding | None | `toxi new` (from `toxi-cli`) |
-| Config (TOML) | Manual | `toxi.toml` read by `Config::load()` |
+| Concern | Toxi |
+|---------|------|
+| Templating | `toxi::template::TemplateContext` |
+| Auth / JWT | `toxi::auth` |
+| ORM / migrations | `toxi::db`, with `#[derive(Model)]` |
+| Project scaffolding | `toxi new` (from `toxi-cli`) |
+| Config (TOML) | `toxi.toml`, read by `Config::load()` |
 
 ## Migration Steps
 

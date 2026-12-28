@@ -214,4 +214,4 @@ async fn main() {
 - Rocket uses `<id>` in routes; Toxi uses `:id`.
 - Toxi handlers must be `async fn`; Rocket supports sync handlers.
 - Rocket's form/query/JSON extractors map directly to Toxi equivalents.
-- No need for Rocket's `build` / `launch` ceremony, just `Server::new(router).listen(addr)`.
+- Rocket's `build()` / `launch()` becomes `Server::new(router).listen(addr)`.

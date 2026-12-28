@@ -161,7 +161,7 @@ async fn handler(State(pool): State<DbPool>) -> Response {
 
 ## Key Notes
 
-- Actix-web uses a trait-object-based middleware system; Toxi uses Tower's layer system (more composable).
+- Actix-web middleware implements its own `Transform` trait; Toxi middleware is a Tower `Layer`.
 - Toxi does not require `actix-rt`: just `#[tokio::main]`.
 - Route param syntax: `{id}` (Actix) vs `:id` (Toxi).
 - Toxi handlers return `Response` or `Result<Response, E>` for any `E: Into<toxi::Error>`; `AnyResult<Response>` accepts any error type.
