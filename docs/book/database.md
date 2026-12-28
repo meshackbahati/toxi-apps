@@ -16,9 +16,8 @@ The Toxi ORM provides:
 
 Define your database models using the `Model` derive macro:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::{Deserialize, Serialize};
 
 #[derive(Model, sqlx::FromRow, Serialize, Deserialize)]
 #[model(table = "users")]
@@ -31,59 +30,76 @@ pub struct User {
 }
 ```
 
+`Model` writes the ORM methods and sqlx's `FromRow` reads a row into the
+struct; both are needed, so `sqlx` goes in your `Cargo.toml` as well.
+`created_at` and `updated_at` are filled in on write.
+
 ## Basic CRUD Operations
 
 ### Creating Records
 
-```rust,ignore
-use toxi_db::{DbPool, Model};
-
-async fn create_user(db: &DbPool) -> Result<()> {
-    let user = User {
-        id: 0, 
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn create_user(db: &DbPool) -> AnyResult<()> {
+    let mut user = User {
+        id: 0,
         email: "john@example.com".to_string(),
         name: "John Doe".to_string(),
         created_at: 0,
         updated_at: 0,
     };
-    
-    let saved_user = user.save(db).await?;
-    println!("Created user with ID: {}", saved_user.id);
-    
+
+    // id 0 means "not saved yet", so save() inserts; it validates first
+    user.save(db).await?;
+    // the generated id is not read back into `user`
+    println!("Created user {}", user.email);
+
     Ok(())
 }
 ```
 
 ### Reading Records
 
-```rust,ignore
-async fn find_users(db: &DbPool) -> Result<()> {
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn find_users(db: &DbPool) -> AnyResult<()> {
     // Find all users
-    let all_users = User::find_all(db).await?;
+    let all_users = User::all(db).await?;
     println!("Found {} users", all_users.len());
-    
+
     // Find user by ID
-    if let Some(user) = User::find_by_id(db, 1).await? {
+    if let Some(user) = User::find(db, 1).await? {
         println!("Found user: {}", user.name);
     }
-    
+
     // Find users with conditions
-    let active_users = User::query()
-        .filter_eq("active", true)
+    let johns = User::query()
+        .filter_like("name", "John%")
         .fetch_all(db)
         .await?;
-    
+    println!("{} Johns", johns.len());
+
     Ok(())
 }
 ```
 
 ### Updating Records
 
-```rust,ignore
-async fn update_user(db: &DbPool) -> Result<()> {
-    if let Some(mut user) = User::find_by_id(db, 1).await? {
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn update_user(db: &DbPool) -> AnyResult<()> {
+    if let Some(mut user) = User::find(db, 1).await? {
         user.name = "John Updated".to_string();
-        let updated_user = user.save(db).await?;
+        user.save(db).await?; // id > 0, so this is an UPDATE
     }
     Ok(())
 }
@@ -91,9 +107,13 @@ async fn update_user(db: &DbPool) -> Result<()> {
 
 ### Deleting Records
 
-```rust,ignore
-async fn delete_user(db: &DbPool) -> Result<()> {
-    if let Some(user) = User::find_by_id(db, 1).await? {
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn delete_user(db: &DbPool) -> AnyResult<()> {
+    if let Some(user) = User::find(db, 1).await? {
         user.delete(db).await?;
     }
     Ok(())
@@ -102,105 +122,134 @@ async fn delete_user(db: &DbPool) -> Result<()> {
 
 ## Relationships
 
-Define relationships between models:
+Define relationships between models with `has_many`, `has_one` and
+`belongs_to` on the struct. Each generates an accessor that runs the query,
+and an `eager_load_<name>` that loads the relation for many parents at once.
+Put each model in its own module, because the derive adds a `columns` module
+beside it:
 
-```rust,ignore
+```rust,no_run
+mod user {
+    use toxi::prelude::*;
+    use super::{comment::Comment, post::Post};
+
+    #[derive(Model, sqlx::FromRow, Serialize, Deserialize, Clone)]
+    #[model(table = "users")]
+    #[has_many(model = "Post", foreign_key = "user_id", name = "posts")]
+    #[has_many(model = "Comment", foreign_key = "user_id", name = "comments")]
+    pub struct User {
+        pub id: i64,
+        pub email: String,
+        pub name: String,
+        pub created_at: i64,
+        pub updated_at: i64,
+    }
+}
+
+mod post {
+    use toxi::prelude::*;
+    use super::user::User;
+
+    #[derive(Model, sqlx::FromRow, Serialize, Deserialize, Clone)]
+    #[model(table = "posts")]
+    #[belongs_to(model = "User", foreign_key = "user_id", name = "author")]
+    pub struct Post {
+        pub id: i64,
+        pub title: String,
+        pub content: String,
+        pub user_id: i64,  // Foreign key
+        pub created_at: i64,
+    }
+}
+
+mod comment {
+    use toxi::prelude::*;
+
+    #[derive(Model, sqlx::FromRow, Serialize, Deserialize, Clone)]
+    #[model(table = "comments")]
+    pub struct Comment {
+        pub id: i64,
+        pub content: String,
+        pub user_id: i64,  // Foreign key
+        pub post_id: i64,  // Foreign key
+        pub created_at: i64,
+    }
+}
+
 use toxi::prelude::*;
-use serde::{Deserialize, Serialize};
-
-#[derive(Model, Serialize, Deserialize)]
-#[model(table = "posts")]
-pub struct Post {
-    #[model(primary_key)]
-    pub id: i32,
-    pub title: String,
-    pub content: String,
-    pub user_id: i32,  // Foreign key
-    #[model(created_at)]
-    pub created_at: String,
-}
-
-#[derive(Model, Serialize, Deserialize)]
-#[model(table = "comments")]
-pub struct Comment {
-    #[model(primary_key)]
-    pub id: i32,
-    pub content: String,
-    pub user_id: i32,   // Foreign key
-    pub post_id: i32,  // Foreign key
-    #[model(created_at)]
-    pub created_at: String,
-}
-
-// Update User model to include relationships
-#[derive(Model, Serialize, Deserialize)]
-#[model(table = "users")]
-pub struct User {
-    #[model(primary_key)]
-    pub id: i32,
-    #[model(unique, not_null)]
-    pub email: String,
-    #[model(not_null)]
-    pub name: String,
-    #[model(default = "now")]
-    pub created_at: String,
-    #[model(updated_at)]
-    pub updated_at: String,
-    #[model(default = "false")]
-    pub active: bool,
-}
+use user::User;
 
 // Access related records
-async fn work_with_relationships() -> Result<()> {
+async fn work_with_relationships(db: &DbPool) -> AnyResult<()> {
     // Find a user
-    if let Some(user) = User::find_by_id(1).await? {
+    if let Some(user) = User::find(db, 1).await? {
         // Find user's posts
-        let posts = Post::find_where(&format!("user_id = {}", user.id)).await?;
+        let posts = user.posts(db).await?;
         println!("User {} has {} posts", user.name, posts.len());
-        
+
         // Find user's comments
-        let comments = Comment::find_where(&format!("user_id = {}", user.id)).await?;
+        let comments = user.comments(db).await?;
         println!("User {} has {} comments", user.name, comments.len());
+
+        // and back again
+        if let Some(post) = posts.first() {
+            let author = post.author(db).await?;
+            println!("written by {:?}", author.map(|a| a.name));
+        }
     }
-    
+
     Ok(())
 }
+# fn main() { let _ = work_with_relationships; }
 ```
+
+Relations key on `i64` ids.
 
 ## Query Building
 
-Use the query builder for complex queries:
+Use the query builder for complex queries. Values are bound, never pasted
+into the SQL:
 
-```rust,ignore
-use toxi::prelude::*;
-
-async fn complex_queries() -> Result<()> {
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn complex_queries(db: &DbPool) -> AnyResult<()> {
     // Find users with custom conditions
-    let users = User::find_where("name LIKE '%John%' AND active = true").await?;
-    println!("Found {} users matching criteria", users.len());
-    
-    // Find with ordering
-    let recent_users = User::find_where("active = true")
-        .order_by("created_at DESC")
-        .limit(10)
+    let users = User::query()
+        .filter_like("name", "%John%")
+        .filter_gt("created_at", 0_i64)
+        .fetch_all(db)
         .await?;
-    
-    // Find with joins (conceptual - exact syntax may vary)
-    let users_with_posts = execute_raw_query("
-        SELECT u.*, COUNT(p.id) as post_count 
-        FROM users u 
-        LEFT JOIN posts p ON u.id = p.user_id 
-        WHERE u.active = true 
-        GROUP BY u.id 
-        ORDER BY post_count DESC
-    ").await?;
-    
-    Ok(())
-}
+    println!("Found {} users matching criteria", users.len());
 
-async fn execute_raw_query<T>(_sql: &str) -> Result<Vec<T>> {
-    // Implementation would depend on the specific database connector
-    Ok(vec![])
+    // Find with ordering
+    let recent_users = User::query()
+        .order_by("created_at", SortDirection::Desc)
+        .limit(10)
+        .fetch_all(db)
+        .await?;
+    println!("{} recent", recent_users.len());
+
+    // Joins and aggregates: raw SQL through toxi::db::query
+    let rows = db
+        .fetch_all_sql(toxi::db::query(
+            "SELECT u.id, COUNT(p.id) AS post_count
+             FROM users u
+             LEFT JOIN posts p ON u.id = p.user_id
+             GROUP BY u.id
+             ORDER BY post_count DESC
+             LIMIT ?",
+        ).bind(10_i64))
+        .await?;
+    for row in rows {
+        let id: i64 = row.try_get("id")?;
+        let post_count: i64 = row.try_get("post_count")?;
+        println!("user {id}: {post_count} posts");
+    }
+
+    Ok(())
 }
 ```
 
@@ -235,32 +284,32 @@ toxi migrate run
 
 ## Validation
 
-Add validation to your models:
+Add validation to your models with `#[validate(...)]` on fields: `email`,
+`url`, `length(min, max)`, `range(min, max)`, `regex = "..."`,
+`unique(table, column)` and `custom = "method"`. The derive turns them into a
+`validate()` method, which `save` and `save_checked` run before writing
+(`create` and `update` do not):
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use serde::{Deserialize, Serialize};
 
-#[derive(Model, Serialize, Deserialize)]
+#[derive(Model, sqlx::FromRow, Serialize, Deserialize)]
 #[model(table = "users")]
 pub struct ValidatedUser {
-    #[model(primary_key)]
-    pub id: i32,
-    #[model(unique, not_null)]
+    pub id: i64,
+    #[validate(email, unique(table = "users", column = "email"))]
     pub email: String,
-    #[model(not_null)]
+    #[validate(length(min = 1, max = 100))]
     pub name: String,
-    #[model(validate = "validate_age")]
-    pub age: u8,
-    #[model(default = "now")]
-    pub created_at: String,
-    #[model(updated_at)]
-    pub updated_at: String,
+    #[validate(custom = "validate_age")]
+    pub age: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 impl ValidatedUser {
-    // Validation method
-    fn validate_age(&self) -> Result<(), String> {
+    // Validation method, called by validate()
+    async fn validate_age(&self, _db: &impl Database) -> Result<(), String> {
         if self.age < 13 {
             Err("User must be at least 13 years old".to_string())
         } else if self.age > 120 {
@@ -269,55 +318,86 @@ impl ValidatedUser {
             Ok(())
         }
     }
-    
-    // Hook methods
-    fn before_save(&mut self) -> Result<(), String> {
-        self.updated_at = now();
-        self.validate_age()  // Run validation before saving
-    }
-    
-    fn after_save(&self) -> Result<(), String> {
-        println!("User {} saved with ID {}", self.name, self.id);
-        Ok(())
+
+    // work around a save, instead of a hook
+    async fn save_normalised(&mut self, db: &DbPool) -> Result<(), String> {
+        self.email = self.email.trim().to_lowercase();
+        match self.save_checked(db).await {
+            Ok(()) => {
+                println!("User {} saved", self.name);
+                Ok(())
+            }
+            Err(OrmError::Validation(msg)) => Err(msg),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 ```
 
+The `Model` trait also has `before_save`, `after_save` and the other
+lifecycle hooks, but `#[derive(Model)]` writes the whole impl with the
+default (empty) hooks. To override one, implement `Model` by hand, or wrap
+the call in your own method as above.
+
 ## Transactions
 
-Perform operations within transactions:
+Perform operations within transactions. A `DbTransaction` implements
+`Database`, so models run on it like on the pool:
 
-```rust,ignore
+```rust,no_run
+mod user {
+    use toxi::prelude::*;
+    #[derive(Model, sqlx::FromRow)]
+    #[model(table = "users")]
+    pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+}
+mod post {
+    use toxi::prelude::*;
+    #[derive(Model, sqlx::FromRow)]
+    #[model(table = "posts")]
+    pub struct Post { pub id: i64, pub title: String, pub content: String, pub user_id: i64, pub created_at: i64 }
+}
 use toxi::prelude::*;
+use post::Post;
+use user::User;
 
-async fn transaction_example() -> Result<()> {
+async fn transaction_example(db: &DbPool) -> AnyResult<()> {
     // Start a transaction
-    let tx = begin_transaction().await?;
-    
-    match async {
+    let tx = db.begin_transaction().await?;
+
+    let result: AnyResult<i64> = async {
         // Create user
-        let user = User {
+        let mut user = User {
             id: 0,
             email: "transaction@example.com".to_string(),
             name: "Transaction User".to_string(),
-            created_at: now(),
-            updated_at: now(),
-            active: true,
+            created_at: 0,
+            updated_at: 0,
         };
-        let saved_user = user.save().await?;
-        
+        user.create(&tx).await?;
+
+        // create() does not read the id back, so fetch it inside the transaction
+        let row = tx
+            .fetch_one_sql(toxi::db::query("SELECT id FROM users WHERE email = ?").bind(&user.email))
+            .await?
+            .ok_or_else(|| Error::InternalServerError("user vanished".to_string()))?;
+        let user_id: i64 = row.try_get("id")?;
+
         // Create a post for the user
-        let post = Post {
+        let mut post = Post {
             id: 0,
             title: "First Post".to_string(),
             content: "Hello, world!".to_string(),
-            user_id: saved_user.id,
-            created_at: now(),
+            user_id,
+            created_at: 0,
         };
-        post.save().await?;
-        
-        Ok::<_, Error>(saved_user.id)
-    }.await {
+        post.create(&tx).await?;
+
+        Ok(user_id)
+    }
+    .await;
+
+    match result {
         Ok(user_id) => {
             // Commit the transaction
             tx.commit().await?;
@@ -326,116 +406,95 @@ async fn transaction_example() -> Result<()> {
         Err(e) => {
             // Rollback the transaction
             tx.rollback().await?;
-            println!("Transaction failed: {:?}", e);
+            println!("Transaction failed: {}", e);
             return Err(e);
         }
     }
-    
+
     Ok(())
 }
-
-async fn begin_transaction() -> Result<Transaction> {
-    // Implementation would depend on the database connector
-    Ok(Transaction {})
-}
-
-pub struct Transaction;
-
-impl Transaction {
-    pub async fn commit(self) -> Result<()> {
-        Ok(())
-    }
-    
-    pub async fn rollback(self) -> Result<()> {
-        Ok(())
-    }
-}
+# fn main() { let _ = transaction_example; }
 ```
+
+`DbPool::with_transaction(|tx| async move { ... })` does the commit and
+rollback for you.
 
 ## Soft Deletes
 
-Models can support soft deletes:
+Models can support soft deletes. A `deleted_at` field of type `Option<i64>`
+(or `Option<DateTime<Utc>>`) is all it takes:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use serde::{Deserialize, Serialize};
 
-#[derive(Model, Serialize, Deserialize)]
-#[model(table = "soft_delete_users", soft_delete = true)]
+#[derive(Model, sqlx::FromRow, Serialize, Deserialize)]
+#[model(table = "soft_delete_users")]
 pub struct SoftDeleteUser {
-    #[model(primary_key)]
-    pub id: i32,
-    #[model(unique, not_null)]
+    pub id: i64,
     pub email: String,
-    #[model(not_null)]
     pub name: String,
-    #[model(deleted_at)]  // Special field for soft deletes
-    pub deleted_at: Option<String>,
-    #[model(default = "now")]
-    pub created_at: String,
-    #[model(updated_at)]
-    pub updated_at: String,
+    pub deleted_at: Option<i64>,  // turns soft deletes on
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
-async fn soft_delete_example() -> Result<()> {
+async fn soft_delete_example(db: &DbPool) -> AnyResult<()> {
     // Find all users (includes soft-deleted ones)
-    let all_users = SoftDeleteUser::find_all_with_deleted().await?;
-    
+    let all_users = SoftDeleteUser::query().with_deleted().fetch_all(db).await?;
+
     // Find only active users (excludes soft-deleted ones)
-    let active_users = SoftDeleteUser::find_all().await?;
-    
+    let active_users = SoftDeleteUser::all(db).await?;
+    println!("{} total, {} active", all_users.len(), active_users.len());
+
     // Soft delete a user
-    if let Some(mut user) = SoftDeleteUser::find_by_id(1).await? {
-        user.delete().await?;  // This sets deleted_at instead of removing the record
+    if let Some(user) = SoftDeleteUser::find(db, 1).await? {
+        user.delete(db).await?;  // This sets deleted_at instead of removing the record
         println!("User soft-deleted");
     }
-    
+
     // Restore a soft-deleted user
-    if let Some(mut user) = SoftDeleteUser::find_by_id_trashed(1).await? {
-        user.restore().await?;  // This clears the deleted_at field
+    let trashed = SoftDeleteUser::query()
+        .with_deleted()
+        .filter_eq("id", 1_i64)
+        .fetch_one(db)
+        .await?;
+    if let Some(mut user) = trashed {
+        user.restore(db).await?;  // This clears the deleted_at field
         println!("User restored");
     }
-    
+
     Ok(())
 }
 ```
+
+`force_delete` removes the row for real.
 
 ## Connection Management
 
 Configure database connections:
 
-```rust,ignore
+```rust,no_run
+use std::time::Duration;
 use toxi::prelude::*;
+use toxi::db::PoolOptions;
 
-async fn configure_database() -> Result<()> {
-    // Configure database connection
-    let db_config = DatabaseConfig {
-        url: std::env::var("DATABASE_URL").unwrap_or("sqlite::memory:".to_string()),
-        pool_size: 10,
-        timeout: std::time::Duration::from_secs(30),
+async fn configure_database() -> AnyResult<DbPool> {
+    let url = std::env::var("DATABASE_URL").unwrap_or("sqlite::memory:".to_string());
+
+    let options = PoolOptions {
+        max_connections: 10, // total, across both internal pools
+        connect_timeout: Duration::from_secs(30),
+        ..PoolOptions::default()
     };
-    
+
     // Initialize the database connection
-    init_database(db_config).await?;
-    
-    Ok(())
-}
-
-pub struct DatabaseConfig {
-    pub url: String,
-    pub pool_size: usize,
-    pub timeout: std::time::Duration,
-}
-
-async fn init_database(_config: DatabaseConfig) -> Result<()> {
-    // Implementation would depend on the specific database connector
-    Ok(())
+    Ok(DbPool::connect_with_options(&url, options).await?)
 }
 ```
 
-## Concrete Pool Access (v3.1.0+)
+## Concrete Pool Access
 
-`DbPool` now stores concrete connection pools alongside the `AnyPool` abstraction, enabling use of PostgreSQL/MySQL/SQLite-specific features that the `Any` driver doesn't support.
+`DbPool` stores concrete connection pools alongside the `AnyPool` abstraction, enabling use of PostgreSQL/MySQL/SQLite-specific features that the `Any` driver doesn't support.
 
 ### Why This Matters
 
@@ -449,22 +508,22 @@ The `Any` database abstraction is great for write-once-run-anywhere code, but it
 
 ### API
 
-```rust,ignore
-use toxi_db::DbPool;
-
+```rust,no_run
+# use toxi::prelude::*;
+# fn demo(db: &DbPool) {
 // Get the concrete pool for your database
 let pg_pool = db.postgres_pool().expect("PostgreSQL required");
 let mysql_pool = db.mysql_pool();  // Option<&MySqlPool>
 let sqlite_pool = db.sqlite_pool();  // Option<&SqlitePool>
+# }
 ```
 
 ### Using PostgreSQL Pool with `query_as`
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use serde::{Serialize, Deserialize};
 
-#[derive(FromRow, Serialize, Deserialize)]
+#[derive(sqlx::FromRow, Serialize, Deserialize)]
 struct AdminAuditLog {
     id: i64,
     admin_id: i64,
@@ -476,27 +535,32 @@ struct AdminAuditLog {
     created_at: i64,
 }
 
-async fn get_audit_logs(db: &DbPool) -> Result<Vec<AdminAuditLog>> {
+async fn get_audit_logs(db: &DbPool) -> AnyResult<Vec<AdminAuditLog>> {
     let pg_pool = db.postgres_pool()
         .ok_or(Error::InternalServerError("PostgreSQL required".into()))?;
-    
-    sqlx::query_as::<_, AdminAuditLog>(
+
+    // PostgreSQL's own $1 placeholders on the concrete pool
+    let logs = query_as::<_, AdminAuditLog>(
         "SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT $1 OFFSET $2"
     )
     .bind(20i64)
     .bind(0i64)
     .fetch_all(pg_pool)
-    .await
+    .await?;
+    Ok(logs)
 }
 ```
 
 ### Convenience Methods
 
-For common patterns, `DbPool` provides typed query helpers:
+For common patterns, `DbPool` provides typed query helpers. They run on the
+PostgreSQL pool, so the SQL uses `$1` placeholders and the call is an error on
+MySQL or SQLite:
 
-```rust,ignore
-use toxi::prelude::*;
-
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(sqlx::FromRow)] struct User { id: i64, email: String }
+# async fn demo(db: &DbPool) -> AnyResult<()> {
 // fetch_all_as - fetch all rows as typed struct
 let users: Vec<User> = db.fetch_all_as(
     "SELECT * FROM users WHERE status = $1",
@@ -514,41 +578,50 @@ let user: User = db.fetch_one_as(
     "SELECT * FROM users WHERE id = $1",
     |q| q.bind(123i64)
 ).await?;
+# Ok(()) }
 ```
 
 ### Trade-offs
 
-**Connection Usage**: When using PostgreSQL, `DbPool` creates two connection pools:
-1. `AnyPool` - for backward compatibility with the `Database` trait
-2. `PgPool` - for escape hatch access
+**Connection Usage**: `DbPool` holds two connection pools for every backend:
+1. `AnyPool`, which the `Database` trait and the ORM run on
+2. the concrete pool (`PgPool`, `MySqlPool` or `SqlitePool`) for escape hatch access
 
-This doubles the connection count but enables type-safe queries while maintaining API compatibility. Configure via `PoolOptions::max_connections`.
+They share one budget: `PoolOptions::max_connections` is the total split
+between them, not a figure per pool. A transaction from `begin_transaction`
+runs on the `AnyPool` and does not cover work done on the concrete pool.
 
 ## Error Handling
 
 Handle database errors appropriately:
 
-```rust,ignore
-use toxi::prelude::*;
-
-async fn error_handling_example() -> Result<()> {
-    match User::find_by_id(999999).await {
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)]
+# #[model(table = "users")]
+# pub struct User { pub id: i64, pub email: String, pub name: String, pub created_at: i64, pub updated_at: i64 }
+async fn error_handling_example(db: &DbPool) -> Result<()> {
+    match User::find(db, 999999).await {
         Ok(Some(user)) => {
             println!("Found user: {}", user.name);
         }
         Ok(None) => {
             println!("User not found");
         }
-        Err(Error::InternalServerError(msg)) => {
-            eprintln!("Database error: {}", msg);
-            return Err(Error::InternalServerError(msg));
-        }
         Err(e) => {
-            eprintln!("Unexpected error: {:?}", e);
-            return Err(e);
+            // the detail goes to the log; a 500 shows only its status to clients
+            eprintln!("Database error: {}", e);
+            return Err(Error::InternalServerError(e.to_string()));
         }
     }
-    
+
+    // or let the ORM say "not found"
+    match User::find_or_fail(db, 999999).await {
+        Ok(user) => println!("Found user: {}", user.name),
+        Err(OrmError::NotFound { model, id }) => println!("no {model} with id {id}"),
+        Err(e) => return Err(Error::InternalServerError(e.to_string())),
+    }
+
     Ok(())
 }
 ```
@@ -563,7 +636,7 @@ async fn error_handling_example() -> Result<()> {
 
 ## Security Considerations
 
-1. **SQL Injection**: The ORM protects against SQL injection by using parameterized queries
+1. **SQL Injection**: The ORM and `toxi::db::query` bind values as parameters; never `format!` user input into SQL you pass to `execute` or `query`
 2. **Input Validation**: Always validate input before saving to the database
 3. **Access Control**: Implement proper access control for database operations
 4. **Data Encryption**: Consider encrypting sensitive data at rest
@@ -576,7 +649,7 @@ The Toxi ORM provides a comprehensive solution for database operations:
 - Perform CRUD operations with type safety
 - Define and work with relationships
 - Handle migrations for schema management
-- Add validation and hooks to models
+- Add validation to models
 - Use transactions for data consistency
 - Support for soft deletes
 - Proper error handling and security considerations
