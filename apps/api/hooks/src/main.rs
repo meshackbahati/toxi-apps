@@ -29,6 +29,13 @@ async fn main() -> Result<()> {
             maintenance.clone(),
         )))
         .map_err(|e| Error::InternalServerError(e.to_string()))?;
+    // registered plugins sit idle until enabled
+    for id in ["audit", "maintenance"] {
+        manager
+            .enable_plugin(id)
+            .await
+            .map_err(|e| Error::InternalServerError(e.to_string()))?;
+    }
 
     let state = Arc::new(AppState {
         manager: Arc::new(manager),
@@ -53,7 +60,7 @@ async fn main() -> Result<()> {
 mod boot_tests {
     use super::*;
 
-    fn state() -> Arc<AppState> {
+    async fn state() -> Arc<AppState> {
         let audited = Arc::new(AtomicU64::new(0));
         let maintenance = Arc::new(AtomicBool::new(false));
         let mut manager = toxi_plugin::PluginManager::new(toxi_plugin::PluginConfig::default());
@@ -65,6 +72,8 @@ mod boot_tests {
                 maintenance.clone(),
             )))
             .unwrap();
+        manager.enable_plugin("audit").await.unwrap();
+        manager.enable_plugin("maintenance").await.unwrap();
         Arc::new(AppState {
             manager: Arc::new(manager),
             audited,
@@ -86,8 +95,7 @@ mod boot_tests {
 
     #[tokio::test]
     async fn full_flow() {
-        use http_body_util::BodyExt;
-        let state = state();
+        let state = state().await;
 
         let res = routes::demo::demo(req(&state)).await.unwrap();
         assert_eq!(res.status(), http::StatusCode::OK);

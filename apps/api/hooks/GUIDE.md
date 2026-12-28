@@ -33,13 +33,18 @@ while the audit count keeps climbing.
 src/main.rs                # wiring only: manager, router, serve
 src/routes/demo.rs         # demo, maintenance toggle, plugin list
 src/routes/status.rs       # liveness endpoints
-src/plugins/audit.rs       # counts PreRequest hooks
+src/plugins/audit.rs       # counts PostResponse hooks
 src/plugins/maintenance.rs # Stop while the flag is set
 ```
 
 Every file stays under 500 lines. Responses use `json_response!`.
-Only in-process plugins are real: file loading is an acknowledged
-stub in the framework.
+
+A registered plugin receives nothing until `enable_plugin` is called
+for it, which `main.rs` does for both. The manager does not run
+plugins in a fixed order, so the audit counts on `PostResponse`,
+which every request sends whether maintenance stopped it or not.
+Plugins can also be loaded from shared libraries with the `unsafe`
+`PluginLoader::load_from_file`; this app keeps to in-process ones.
 
 ## Docker
 

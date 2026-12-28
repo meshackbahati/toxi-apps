@@ -5,11 +5,11 @@
 use toxi::json_response;
 use toxi::prelude::*;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 
 use crate::AppState;
 
-/// GET /demo, run PreRequest hooks, report counts.
+/// GET /demo, run the hooks, report counts.
 pub async fn demo(mut req: Request) -> Result<Response> {
     let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
     let path = req.uri().path().to_string();
@@ -21,22 +21,25 @@ pub async fn demo(mut req: Request) -> Result<Response> {
         })
         .await
         .map_err(|e| Error::InternalServerError(e.to_string()))?;
-    match outcome {
-        toxi_plugin::HookResult::Stop => Ok(json_response!({ "served": false, "reason": "maintenance" })),
-        _ => {
-            let _ = state
-                .manager
-                .execute_hook(toxi_plugin::PluginHook::PostResponse {
-                    path,
-                    method: "GET".to_string(),
-                    status: 200,
-                })
-                .await;
-            Ok(json_response!({
-                "served": true,
-                "audited": state.audited.load(Ordering::Relaxed),
-            }))
-        }
+    let served = !matches!(outcome, toxi_plugin::HookResult::Stop);
+    // PostResponse goes out either way. Hook order across plugins is not
+    // fixed, so the audit listens here rather than racing maintenance on
+    // PreRequest.
+    let _ = state
+        .manager
+        .execute_hook(toxi_plugin::PluginHook::PostResponse {
+            path,
+            method: "GET".to_string(),
+            status: if served { 200 } else { 503 },
+        })
+        .await;
+    if served {
+        Ok(json_response!({
+            "served": true,
+            "audited": state.audited.load(Ordering::Relaxed),
+        }))
+    } else {
+        Ok(json_response!({ "served": false, "reason": "maintenance" }))
     }
 }
 

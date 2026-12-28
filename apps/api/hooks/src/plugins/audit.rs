@@ -1,4 +1,4 @@
-//! Audit plugin: counts every PreRequest hook it sees.
+//! Audit plugin: counts every PostResponse hook, served or not.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +17,7 @@ impl AuditPlugin {
                 "audit",
                 "Audit",
                 "0.1.0",
-                "Counts PreRequest hooks",
+                "Counts PostResponse hooks",
                 "taskboard",
             ),
             count,
@@ -34,7 +34,7 @@ impl toxi_plugin::Plugin for AuditPlugin {
     }
 
     async fn hook(&self, hook: toxi_plugin::PluginHook) -> toxi_plugin::HookResult {
-        if matches!(hook, toxi_plugin::PluginHook::PreRequest { .. }) {
+        if matches!(hook, toxi_plugin::PluginHook::PostResponse { .. }) {
             self.count.fetch_add(1, Ordering::Relaxed);
         }
         toxi_plugin::HookResult::Continue
