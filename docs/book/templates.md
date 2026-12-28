@@ -8,36 +8,40 @@ Toxi provides a powerful template engine for server-side rendering. The engine s
 
 First, you need to set up the template engine:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use toxi_template::{TemplateContext, TemplateEngine};
+use toxi_template::{Context, TemplateContext};
 
-async fn setup_template_example(
-    State(engine): State<TemplateEngine>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+async fn setup_template_example(State(templates): State<TemplateContext>) -> AnyResult<Response> {
+    let mut context = Context::new();
     context.set("name", "Developer");
     context.set("framework", "Toxi");
-    
-    let response = engine.render_response("hello", &context)?;
-    Ok(response)
+
+    let html = templates.render("hello.html", &context)?;
+    Ok(Response::html(html))
 }
+
+// TemplateContext loads the folder on the first render, then reuses it
+let mut router = Router::new();
+router.with_state(TemplateContext::new("templates"));
+router.get("/hello", setup_template_example);
 ```
 
 ### Loading Templates from Files
 
 You can load templates from a directory structure:
 
-```rust,ignore
-async fn file_templates_example(
-    State(engine): State<TemplateEngine>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+```rust
+# use toxi::prelude::*;
+# use toxi_template::{Context, TemplateContext};
+// templates/index.html, or templates/pages/about.html as "pages/about.html"
+async fn file_templates_example(State(templates): State<TemplateContext>) -> AnyResult<Response> {
+    let mut context = Context::new();
     context.set("title", "My Page");
     context.set("content", "Page content here");
-    
-    let response = engine.render_response("index.html", &context)?;
-    Ok(response)
+
+    let html = templates.render("index.html", &context)?;
+    Ok(Response::html(html))
 }
 ```
 
@@ -76,7 +80,8 @@ The template engine supports basic control structures:
 
 The Context struct is used to pass data to templates:
 
-```rust,ignore
+```rust
+use serde_json::json;
 use toxi_template::Context;
 
 // Create context in different ways
@@ -95,6 +100,7 @@ context.set("user", json!({
 
 // Set arrays
 context.set("items", vec!["apple", "banana", "cherry"]);
+# assert_eq!(context.get("user.email").and_then(|v| v.as_str()), Some("bob@example.com"));
 
 // Create context from JSON
 let json_data = json!({
@@ -105,6 +111,7 @@ let json_data = json!({
     ]
 });
 let context = Context::from_json(json_data);
+# assert!(context.get("posts").is_some());
 ```
 
 ## Rendering Templates
@@ -113,8 +120,9 @@ You can render templates in several ways:
 
 ### Render to String
 
-```rust,ignore
+```rust
 use toxi_template::{TemplateEngine, Context};
+# fn main() -> Result<(), toxi_template::TemplateError> {
 
 let mut engine = TemplateEngine::new();
 engine.add_template("greeting", "Hello {{ name }}!")?;
@@ -124,24 +132,25 @@ context.set("name", "World");
 
 let html = engine.render("greeting", &context)?;
 assert_eq!(html, "Hello World!");
+# Ok(())
+# }
 ```
 
-> **Modern pattern:** Use `TemplateContext::new("templates")?.load_dir()?` to load templates from a directory instead of embedding them inline.
+To load a folder of templates instead of embedding them inline, use `TemplateContext::new("templates")` or `TemplateEngine::load_dir("templates")`. Files ending in `.html` or `.htm` are loaded, named by their path inside the folder.
 
 ### Render Directly as Response
 
-```rust,ignore
+```rust
+use std::sync::Arc;
 use toxi::prelude::*;
-use toxi_template::{TemplateContext, TemplateEngine};
+use toxi_template::{Context, TemplateEngine};
 
-async fn render_as_response(
-    State(engine): State<TemplateEngine>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+async fn render_as_response(State(engine): State<Arc<TemplateEngine>>) -> AnyResult<Response> {
+    let mut context = Context::new();
     context.set("title", "My Page");
     context.set("content", "Page content");
-    
-    // Render directly as HTML response
+
+    // an HTML response, text/html
     let response = engine.render_response("page", &context)?;
     Ok(response)
 }
@@ -198,12 +207,16 @@ Filters allow you to transform variables:
 <!-- Uppercase filter -->
 <p>{{ name | upper }}</p>
 
-<!-- Length filter -->
-<p>Items count: {{ items | length }}</p>
+<!-- Length filter: number of characters -->
+<p>Name length: {{ name | length }}</p>
 
-<!-- Default value if variable is not set -->
-<p>Name: {{ user.name | default("Anonymous") }}</p>
+<!-- N/A when the value is blank -->
+<p>Name: {{ user.name | default }}</p>
 ```
+
+Filters work on the value as text and take no arguments, so `{{ x | truncate(20) }}` does not work; register your own filter instead (see [Custom Filters](#custom-filters)). The built-in ones are `upper`/`uppercase`, `lower`/`lowercase`, `capitalize`, `title`, `trim`, `length`, `reverse`, `truncate` (over 100 characters), `slugify`, `default`, and `safe`/`raw`.
+
+A variable that is missing from the context stops the render with `TemplateError::VariableNotFound`, so guard optional values with `{% if %}`.
 
 ### The `safe` Filter (Disable HTML Escaping)
 
@@ -292,7 +305,7 @@ Combine conditions with `and`, `or`, and `not`:
 
 ### Static Includes
 
-Include another template using a string literal:
+Include another template using a string literal. Includes need a `TemplateEngine` or `TemplateContext`; a standalone `Template` cannot use them:
 
 ```html
 {% include "partials/header.html" %}
@@ -310,7 +323,8 @@ You can also include templates using a variable, enabling dynamic template compo
 
 With context:
 
-```rust,ignore
+```rust
+# use toxi_template::Context;
 let mut context = Context::new();
 context.set("current_chapter", "chapters/01.html");
 ```
@@ -321,66 +335,58 @@ This is useful for rendering different partials based on route parameters or app
 
 The template engine also includes utilities for serving static files:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use toxi_template::serve_static;
 
-// In your router, register the static file handler
-// Note: This should be registered last to avoid blocking other routes
-// router.get("/*", serve_static); // Serves files from "public" directory
+// Serves files from the "public" directory.
+// Literal and :param routes still win over the catch-all, whatever the order.
+let mut router = Router::new();
+router.get("/*path", serve_static);
 ```
 
 ## Complete Example
 
 Here's a complete example showing template usage in a web application:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use toxi_template::{TemplateContext, TemplateEngine};
+use toxi_template::{Context, TemplateEngine};
 use std::sync::Arc;
 
-struct AppState {
-    template_engine: TemplateEngine,
-}
-
-async fn home_page(
-    State(engine): State<Arc<TemplateEngine>>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+async fn home_page(State(engine): State<Arc<TemplateEngine>>) -> AnyResult<Response> {
+    let mut context = Context::new();
     context.set("title", "Home Page");
     context.set("welcome_message", "Welcome to our application!");
     context.set("features", vec![
-        "Fast performance",
         "Easy to use",
         "Type-safe",
         "Full-featured"
     ]);
-    
-    let response = engine.render_response("home.html", &context)?;
+
+    let response = engine.render_response("home", &context)?;
     Ok(response)
 }
 
-async fn blog_page(
-    State(engine): State<Arc<TemplateEngine>>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+async fn blog_page(State(engine): State<Arc<TemplateEngine>>) -> AnyResult<Response> {
     let posts = vec![
         json!({"title": "First Post", "date": "2025-01-01", "excerpt": "This is the first post"}),
         json!({"title": "Second Post", "date": "2025-01-02", "excerpt": "This is the second post"}),
     ];
-    
+
+    let mut context = Context::new();
     context.set("title", "Blog");
     context.set("posts", posts);
-    
-    let response = engine.render_response("blog.html", &context)?;
+
+    let response = engine.render_response("blog", &context)?;
     Ok(response)
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> AnyResult<()> {
     // Set up template engine
     let mut template_engine = TemplateEngine::new();
-    
+
     // Add some templates
     template_engine.add_template("home", r#"
         <!DOCTYPE html>
@@ -396,7 +402,7 @@ async fn main() -> Result<()> {
         </body>
         </html>
     "#)?;
-    
+
     template_engine.add_template("blog", r#"
         <!DOCTYPE html>
         <html>
@@ -413,22 +419,15 @@ async fn main() -> Result<()> {
         </body>
         </html>
     "#)?;
-    // Note: For production apps, prefer TemplateContext::new("templates")?.load_dir()?
-    
-    let engine = Arc::new(template_engine);
-    let mut app = Application::new(engine.clone());
-    
-    app.router_mut().get("/", {
-        let engine = engine.clone();
-        move |_| home_page(State(engine.clone()))
-    });
-    app.router_mut().get("/blog", {
-        let engine = engine.clone();
-        move |_| blog_page(State(engine.clone()))
-    });
-    
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    // a real app would keep these in templates/ and use TemplateContext::new("templates")
+
+    let mut router = Router::new();
+    router.with_state(Arc::new(template_engine));
+    router.get("/", home_page);
+    router.get("/blog", blog_page);
+
+    Server::new(router).listen("0.0.0.0:3000").await?;
+    Ok(())
 }
 ```
 
@@ -438,16 +437,15 @@ async fn main() -> Result<()> {
 2. **Use Base Templates**: Create base templates with common layout elements
 3. **Context Management**: Use structured context data rather than individual variables
 4. **Error Handling**: Always handle template rendering errors appropriately
-5. **Caching**: Consider implementing template caching for production applications
+5. **Caching**: `TemplateContext` parses the folder once and reuses it; call `reload()` to pick up edited files
 6. **Security**: The template engine automatically escapes HTML to prevent XSS
 
 ## Security Considerations
 
 The Toxi template engine includes built-in security features:
 
-- Automatic HTML escaping to prevent XSS
-- Context isolation between different template renders
-- Input validation for template variables
+- Automatic HTML escaping (`&`, `<`, `>`, `"` and `'`) to prevent XSS
+- Each render gets its own `Context`, so data from one request does not leak into another
 
 Remember to always validate and sanitize user input before passing it to templates, especially when dealing with dynamic content.
 
@@ -455,8 +453,9 @@ Remember to always validate and sanitize user input before passing it to templat
 
 You can register custom filters to extend the template engine with project-specific transformations:
 
-```rust,ignore
+```rust
 use toxi_template::{TemplateEngine, Context};
+# fn main() -> Result<(), toxi_template::TemplateError> {
 
 let mut engine = TemplateEngine::new();
 
@@ -465,18 +464,19 @@ engine.register_filter("shout", |s: &str| s.to_uppercase() + "!!!");
 
 // Register a date formatting filter
 engine.register_filter("short_date", |s: &str| {
-    // Your date formatting logic here
+    // your date formatting here
     format!("Date: {}", s)
 });
 
 engine.add_template("greeting", "{{ name | shout }}")?;
-// Note: For production apps, prefer TemplateContext::new("templates")?.load_dir()?
 
 let mut context = Context::new();
 context.set("name", "hello");
 
 let html = engine.render("greeting", &context)?;
 assert_eq!(html, "HELLO!!!");
+# Ok(())
+# }
 ```
 
 Custom filters are applied the same way as built-in filters using the pipe (`|`) syntax in templates.
