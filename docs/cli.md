@@ -36,6 +36,8 @@ toxi new my-api --project-type api
 toxi new my-web --template web
 ```
 
+Project types are `api`, `fullstack`, `microservice`, `serverless` and `bare`; `--template` takes the same names plus the aliases `web` (fullstack), `minimal` (api) and `byo` (bare).
+
 Generated projects include a standard directory structure. You can reorganize it, but the CLI tools expect this layout.
 
 ```text
@@ -47,13 +49,17 @@ my-project/
 │   ├── main.rs
 │   ├── models/
 │   ├── routes/
-│   └── controllers/
+│   ├── controllers/
+│   └── ...            services, middleware, jobs, policies and so on
+├── seeds/
 └── tests/
 ```
 
+This is the `api` layout; `fullstack` adds `templates/` and `public/`, and the other types differ.
+
 ## Code Generators
 
-Generators create files with boilerplate code. They won't overwrite existing files without asking.
+Generators create files with boilerplate code. They refuse to overwrite a file that already exists.
 
 ```bash
 toxi generate model User
@@ -81,7 +87,7 @@ toxi generate middleware AuthMiddleware
 
 **Model field types:**
 
-`string`, `text`, `integer`, `float`, `decimal`, `boolean`, `uuid`, `json`, `timestamp`
+`string`/`text` (`String`), `integer`/`int`/`bigint` (`i64`), `float`/`double`/`decimal` (`f64`), `boolean`/`bool`, `uuid` (`String`), `json` (`serde_json::Value`), `timestamp`/`datetime` (`i64`), and `optional_string`, `optional_integer`, `optional_boolean`
 
 The generated code is yours to modify. The generators are one-time scaffolding tools.
 
@@ -138,7 +144,7 @@ toxi queue dlq
 toxi queue clear
 ```
 
-Queues require Redis for production. The in-memory backend is for development only and loses data on restart.
+These commands talk to the queue configured under `[queue]` in `toxi.toml`: `driver = "redis"` (with `redis_url`, or `REDIS_URL`) or `driver = "postgres"` (using the database url). A `memory` queue lives inside one application process, so the CLI reports it as unconfigured; it also loses jobs on restart.
 
 ## Development Server
 
@@ -174,8 +180,8 @@ toxi run api.rs --deps serde,chrono
 ```
 
 **How it works:**
-- **Standalone mode**: Creates a temporary Cargo project in `/tmp`, compiles with toxi dependencies, runs, then deletes the temp directory
-- **Project mode**: Places the file in `src/bin/` and runs via `cargo run --bin`
+- **Standalone mode**: Builds in a cached Cargo project under `$XDG_CACHE_HOME/toxi-run` (or `~/.cache/toxi-run`) with the toxi crates as dependencies, and keeps it so later runs reuse the build
+- **Project mode**: Copies the file into `src/bin/` (unless it is already there), runs it via `cargo run --bin`, and removes the copy afterwards
 - Compile errors display directly in your terminal
 - Not meant for production - use `toxi build` for deployable binaries
 
@@ -226,9 +232,10 @@ toxi doctor
 ```
 
 Checks for:
-- Rust and Cargo installation
-- Required project files (`Cargo.toml`, `toxi.toml`)
-- Migration directory
-- Common environment variables
+- `rustc` and `cargo` on the PATH, and whether a faster linker (mold or lld) is installed
+- The project root and `toxi.toml`
+- The migration and seed runner settings
+- The resolved environment and configuration values that look wrong
+- Whether the configured database can be reached
 
 It reports what it finds but doesn't fix issues automatically.
