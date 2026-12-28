@@ -117,6 +117,7 @@ env::var("GOOGLE_CLIENT_ID");          // from [google]
 env::var("GOOGLE_CLIENT_SECRET");      // from [google]
 env::var("GOOGLE_OAUTH_REDIRECT_URI"); // from [google.oauth]
 env::var("STRIPE_API_KEY");            // from [stripe]
+# let _ = ();
 ```
 
 ### Resolution Order
@@ -153,7 +154,9 @@ The `[env]` flat table still only accepts strings (since it maps directly to `Ha
 
 Namespaced tables are also available through `config.get()` without going through `env::var()`:
 
-```rust
+```rust,no_run
+# use toxi_config::Config;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let config = Config::load()?;
 
 // Read from namespaced table directly:
@@ -164,6 +167,7 @@ let redirect: String  = config.get("google.oauth.redirect_uri").unwrap();
 if config.has_key("stripe.api_key") {
     // ...
 }
+# Ok(()) }
 ```
 
 This is useful when you want typed access or don't need the value in the OS environment.
