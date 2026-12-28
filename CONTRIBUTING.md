@@ -19,26 +19,27 @@ Thank you for your interest in contributing to Toxi! This document provides guid
 
 ### Prerequisites
 
-- **Rust 1.75+** ([Install Rust](https://www.rust-lang.org/tools/install))
+- **Rust**, a recent stable ([Install Rust](https://www.rust-lang.org/tools/install)); the `full` feature set, through the S3 SDK, needs 1.94 or newer
 - **Git**
 - **PostgreSQL/MySQL/SQLite** (for database tests)
 - **Redis** (for cache/queue tests)
 
 ### Setup Development Environment
 
+This repository is the example apps and the documentation. The framework
+itself lives in the [`toxi-rs`](https://github.com/toxi-rs) repositories.
+There is no workspace at the root: each app, and `docs-check`, is its own
+crate.
+
 ```bash
-# Clone the repository
-git clone https://github.com/meshackbahati/toxi.git
-cd toxi
+git clone https://github.com/meshackbahati/toxi-apps.git
+cd toxi-apps
 
-# Build all workspace crates
-cargo build
+# 4.0 is not on crates.io yet, so point the crates at git first
+sh .github/patch-crates.sh
 
-# Run tests
-cargo test
-
-# Run with examples
-cargo run --example hello-world
+# run one app
+cd apps/fullstack/taskboard && cargo run
 ```
 
 ---
@@ -49,11 +50,11 @@ cargo run --example hello-world
 
 ```bash
 # Fork on GitHub, then clone your fork
-git clone https://github.com/YOUR_USERNAME/toxi.git
-cd toxi
+git clone https://github.com/YOUR_USERNAME/toxi-apps.git
+cd toxi-apps
 
 # Add upstream remote
-git remote add upstream https://github.com/yourusername/toxi.git
+git remote add upstream https://github.com/meshackbahati/toxi-apps.git
 ```
 
 ### 2. Create a Branch
@@ -77,21 +78,19 @@ git checkout -b feature/your-feature-name
 ### 4. Test Your Changes
 
 ```bash
-# Run all tests
-cargo test --all
+# an app you changed
+cd apps/api/todo && cargo test
 
-# Run specific crate tests
-cargo test -p toxi-core
+# the loose files in examples/
+cd docs-check && cargo check --examples
 
-# Check formatting
-cargo fmt --check
-
-# Run linter
-cargo clippy -- -D warnings
-
-# Check documentation
-cargo doc --no-deps
+# every ```rust fence under docs/; a new page needs ./gen-lib.sh first
+cd docs-check && cargo test --doc
 ```
+
+A fence that should compile but not run (it binds a port, opens a database)
+is ```` ```rust,no_run ````. One that cannot compile at all is
+```` ```rust,ignore ```` with a first line saying why.
 
 ### 5. Commit
 
