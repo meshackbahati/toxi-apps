@@ -6,13 +6,16 @@ Request extractors are a key feature in Toxi that allow you to extract data from
 
 Extractors in Toxi implement the `FromRequest` trait, which allows them to automatically extract data from requests when used as parameters in handler functions. This provides a clean and type-safe way to access different parts of the request.
 
+A handler takes up to twelve extractors, run in the order they are
+declared. It takes either extractors or the raw `Request`, never both.
+
 ## Available Extractors
 
 ### Path Extractor
 
 The `Path` extractor extracts path parameters from the URL:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
 // Single parameter
@@ -51,7 +54,7 @@ async fn get_user_by_struct(Path(params): Path<UserParams>) -> Result<Response> 
 
 The `Query` extractor extracts query parameters from the URL:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use serde::Deserialize;
 
@@ -79,7 +82,7 @@ async fn get_users(Query(params): Query<UserQuery>) -> Result<Response> {
     })))
 }
 
-// Raw query string access
+// Every parameter, as a JSON object of strings
 async fn handle_raw_query(Query(raw): Query<serde_json::Value>) -> Result<Response> {
     Ok(Response::json(raw))
 }
@@ -89,7 +92,7 @@ async fn handle_raw_query(Query(raw): Query<serde_json::Value>) -> Result<Respon
 
 The `Json` extractor parses JSON from the request body:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use serde::Deserialize;
 
@@ -127,7 +130,7 @@ async fn handle_generic_json(Json(data): Json<serde_json::Value>) -> Result<Resp
 
 The `Form` extractor handles `application/x-www-form-urlencoded` data:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use serde::Deserialize;
 
@@ -164,7 +167,7 @@ async fn handle_generic_form(Form(data): Form<serde_json::Value>) -> Result<Resp
 
 The `Cookies` extractor provides access to request cookies:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
 async fn handle_cookies(cookies: Cookies) -> Result<Response> {
@@ -192,7 +195,7 @@ async fn handle_cookies(cookies: Cookies) -> Result<Response> {
 // Access specific cookies
 async fn get_session(cookies: Cookies) -> Result<Response> {
     let session_id = cookies.get("session_id");
-    let theme = cookies.get("theme").unwrap_or("light");
+    let theme = cookies.get("theme").map(String::as_str).unwrap_or("light");
     
     Ok(Response::json(serde_json::json!({
         "session_id": session_id,
@@ -202,15 +205,15 @@ async fn get_session(cookies: Cookies) -> Result<Response> {
 }
 ```
 
-### Body Extractor
+### RawBody Extractor
 
-The `Body` extractor provides access to the raw request body:
+The `RawBody` extractor provides access to the raw request body:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
-// Extract as string
-async fn handle_text_body(Body(raw_body): Body<String>) -> Result<Response> {
+// Extract as string (400 if it is not UTF-8)
+async fn handle_text_body(RawBody(raw_body): RawBody<String>) -> Result<Response> {
     Ok(Response::json(serde_json::json!({
         "length": raw_body.len(),
         "content": raw_body,
@@ -219,7 +222,7 @@ async fn handle_text_body(Body(raw_body): Body<String>) -> Result<Response> {
 }
 
 // Extract as bytes
-async fn handle_binary_body(Body(bytes): Body<Vec<u8>>) -> Result<Response> {
+async fn handle_binary_body(RawBody(bytes): RawBody<Vec<u8>>) -> Result<Response> {
     Ok(Response::json(serde_json::json!({
         "size": bytes.len(),
         "type": "binary"
@@ -229,7 +232,7 @@ async fn handle_binary_body(Body(bytes): Body<Vec<u8>>) -> Result<Response> {
 // Extract as Bytes
 use bytes::Bytes;
 
-async fn handle_bytes_body(Body(bytes): Body<Bytes>) -> Result<Response> {
+async fn handle_bytes_body(RawBody(bytes): RawBody<Bytes>) -> Result<Response> {
     Ok(Response::json(serde_json::json!({
         "size": bytes.len(),
         "type": "bytes"
@@ -241,7 +244,7 @@ async fn handle_bytes_body(Body(bytes): Body<Bytes>) -> Result<Response> {
 
 The `State` extractor provides access to application state:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 use std::sync::Arc;
 
@@ -268,41 +271,47 @@ async fn main() -> Result<()> {
         database_url: "postgresql://localhost/myapp".to_string(),
     });
 
-    let mut app = Application::new(app_state);
-    app.router_mut().get("/info", handler_with_state);
-    
-    app.run().await;
-    // Alternative: Router::new() → router.with_state(state) → router.get(...) → Server::new(router).listen(addr)
+    let mut router = Router::new();
+    router.with_state(app_state);
+    router.get("/info", handler_with_state);
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }
 ```
+
+The handler asks for exactly the type that went into `with_state`, here
+`Arc<AppState>`. Asking for a type that was never stored is a 500.
 
 ## Combining Multiple Extractors
 
 You can use multiple extractors in a single handler:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+# #[derive(Clone)]
+# struct AppState { app_name: String }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct CommentQuery {
     page: Option<u32>,
     limit: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct CreateComment {
     content: String,
     parent_id: Option<u32>,
 }
 
-// Example combining multiple extractors
+// Example combining multiple extractors; the body reader goes last
 async fn complex_handler(
     Path((post_id, comment_id)): Path<(u32, u32)>,
     Query(params): Query<CommentQuery>,
-    Json(payload): Json<CreateComment>,
     cookies: Cookies,
-    State(app_state): State<Arc<AppState>>
+    State(app_state): State<Arc<AppState>>,
+    Json(payload): Json<CreateComment>,
 ) -> Result<Response> {
     Ok(Response::json(serde_json::json!({
         "post_id": post_id,
@@ -317,12 +326,11 @@ async fn complex_handler(
 
 ## Custom Extractors
 
-You can create custom extractors by implementing the `FromRequest` trait:
+You can create custom extractors by implementing the `FromRequest` trait.
+It has one method, an `async fn` that gets the request mutably:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use std::future::Future;
-use std::pin::Pin;
 
 // Custom extractor for authenticated users
 #[derive(Clone)]
@@ -333,38 +341,33 @@ struct AuthenticatedUser {
 }
 
 impl FromRequest for AuthenticatedUser {
-    type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Self, Self::Error>>>>;
+    async fn from_request(req: &mut Request) -> Result<Self> {
+        // Extract auth token from headers
+        let auth_header = req.headers()
+            .get("authorization")
+            .and_then(|hv| hv.to_str().ok());
 
-    fn from_request(req: &Request) -> Self::Future {
-        Box::pin(async move {
-            // Extract auth token from headers
-            let auth_header = req.headers()
-                .get("authorization")
-                .and_then(|hv| hv.to_str().ok());
+        match auth_header {
+            Some(token) if token.starts_with("Bearer ") => {
+                let token = token.trim_start_matches("Bearer ");
 
-            match auth_header {
-                Some(token) if token.starts_with("Bearer ") => {
-                    let token = token.trim_start_matches("Bearer ");
-                    
-                    // Validate token and fetch user (simplified)
-                    if validate_and_fetch_user(token).await.is_ok() {
-                        Ok(AuthenticatedUser {
-                            id: 1,
-                            username: "john_doe".to_string(),
-                            permissions: vec!["read".to_string(), "write".to_string()],
-                        })
-                    } else {
-                        Err(Error::Unauthorized("Invalid token".to_string()))
-                    }
+                // Validate token and fetch user (simplified)
+                if validate_and_fetch_user(token).await.is_ok() {
+                    Ok(AuthenticatedUser {
+                        id: 1,
+                        username: "john_doe".to_string(),
+                        permissions: vec!["read".to_string(), "write".to_string()],
+                    })
+                } else {
+                    Err(Error::Unauthorized("Invalid token".to_string()))
                 }
-                _ => Err(Error::Unauthorized("Missing or invalid token".to_string()))
             }
-        })
+            _ => Err(Error::Unauthorized("Missing or invalid token".to_string()))
+        }
     }
 }
 
-async fn validate_and_fetch_user(_token: &str) -> Result<(), ()> {
+async fn validate_and_fetch_user(_token: &str) -> std::result::Result<(), ()> {
     // In a real app, validate against your auth system
     Ok(())
 }
@@ -378,11 +381,13 @@ async fn protected_handler(user: AuthenticatedUser) -> Result<Response> {
 }
 ```
 
+An `Err` from `from_request` is the response: the handler never runs.
+
 ## Error Handling with Extractors
 
-Extractors automatically handle parsing errors and return appropriate HTTP status codes:
+Extractors automatically handle parsing errors and return appropriate HTTP status codes. A body past the server's limit (10 MB unless `Server::with_body_limit` says otherwise) is a 413:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
 // If JSON parsing fails, returns 400 Bad Request
@@ -414,19 +419,19 @@ async fn handle_bad_query(Query(params): Query<BadQuery>) -> Result<Response> {
 
 2. **Body Consumption**: Be aware that the request body can only be consumed once. If you need to access the body multiple times, you'll need to store it in state or parse it once and store the result.
 
-3. **Validation**: Consider validating data after extraction rather than during extraction for better performance:
+3. **Validation**: Validate data after extraction, where you can say what was wrong with it; `Error::Validation` answers 422:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct UserData {
     email: String,
     age: u8,
 }
 
-async fn create_user_validated(Json(mut user): Json<UserData>) -> Result<Response> {
+async fn create_user_validated(Json(user): Json<UserData>) -> Result<Response> {
     // Validate after extraction
     if !is_valid_email(&user.email) {
         return Err(Error::Validation("Invalid email format".to_string()));
@@ -454,11 +459,11 @@ Request extractors provide a powerful and type-safe way to access different part
 - Use `Json<T>` for JSON request bodies
 - Use `Form<T>` for form data
 - Use `Cookies` for cookie access
-- Use `Body<T>` for raw request bodies
+- Use `RawBody<T>` for raw request bodies
 - Use `State<T>` for application state
 - Combine multiple extractors as needed
 - Handle errors appropriately
-- Consider performance implications
+- Write your own with `FromRequest`
 
 Extractors are a fundamental part of Toxi's design and enable clean, readable handler functions.
 
@@ -466,10 +471,17 @@ Extractors are a fundamental part of Toxi's design and enable clean, readable ha
 
 In production applications, you typically share a database pool, cache connections, and configuration through `State<Arc<AppState>>`. Here's the recommended pattern:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 use toxi::db::DbPool;
 use std::sync::Arc;
+# #[derive(Model, sqlx::FromRow, Serialize, Deserialize, Default)]
+# #[model(table = "users")]
+# pub struct User { id: i64, name: String, email: String }
+# #[derive(Deserialize)]
+# struct PaginationParams { page: Option<u32> }
+# #[derive(Deserialize)]
+# struct CreateUserRequest { name: String, email: String }
 
 // 1. Define your application state
 #[derive(Clone)]
@@ -507,23 +519,25 @@ async fn create_user(
 // 3. Wire it up in main
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = DbPool::connect(&std::env::var("DATABASE_URL").unwrap()).await?;
-    
+    let config = Config::load().map_err(|e| Error::InternalServerError(e.to_string()))?;
+    let db = DbPool::connect(&config.database.url).await.map_err(Error::internal)?;
+
     let state = Arc::new(AppState {
         db,
         config: AppConfig {
-            app_name: "MyApp".to_string(),
-            secret_key: std::env::var("SECRET_KEY").unwrap_or_default(),
+            app_name: config.app.name.clone(),
+            secret_key: config.security.jwt_secret.clone(),
         },
     });
 
-    let mut app = Application::new(state);
+    let mut app = Application::new(config);
+    app.router_mut().with_state(state);
     app.router_mut().get("/users", list_users);
     app.router_mut().post("/users", create_user);
 
-    app.run().await;
-    // Alternative: Router::new() → router.with_state(state) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.with_state(state), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
-The `toxi generate controller` command scaffolds handlers with this pattern by default.
+`Application::new` takes the `Config`; the state goes on its router.
