@@ -4,32 +4,33 @@ This page maps core public APIs so you can quickly find the right type, trait, o
 
 ## `toxi-core`
 
-- modules: `error`, `extract`, `request`, `response`, `router`, `server`, `tls`, `types`, `versioning`, `cookie`
+- modules: `error`, `extract`, `request`, `response`, `router`, `server`, `tls`, `types`, `versioning`, `cookie`, `json`, `params`, `deadline`, `trace`, `serverless`; with features `ws`, `multipart`, `client`, `grpc`
 - common exports:
 - `Error`, `Result`
 - `Router`, `Handler`, `Server`
-- `Request`, `Response`
-- extractors: `FromRequest`, `Json`, `Path`, `Query`, `State`, `Form`, `Cookies`, `Body`
+- `Request`, `Response`, `Body`, `ListenAddr`, `CorsConfig`
+- extractors: `FromRequest`, `Json`, `Path`, `Query`, `State`, `Form`, `Cookies`, `RawBody`, `WebSocketUpgrade`, `PathParams`
 - versioning: `ApiVersion`, `VersionedRouter`
 
 ## `toxi-db`
 
 - db types: `DatabaseType`, `PoolOptions`, `DbPool`, `DbTransaction`
 - traits: `Database`, `Model`
-- query types: `ModelQuery`, `QueryBuilder`, `Pagination`, `SortDirection`, `QueryValue`
+- query types: `ModelQuery`, `QueryBuilder`, `Pagination`, `SortDirection`, `QueryValue`, `query()` for portable SQL
 - errors/results: `OrmError`, `OrmResult`, DB `Result`
 - relations: `HasMany`, `HasOne`, `BelongsTo`
 - migrations: `Migration`, `MigrationManager`
 
 ## `toxi-auth`
 
-- password hashing: `PasswordHasher`, `hash_password`, `verify_password`
+- password hashing: `PasswordHasher`, `hash_password`, `verify_password`, `verify_password_or_dummy`
 - JWT: `JwtManager`, `create_token`, `verify_token`, `Claims`
 - middleware: `AuthMiddleware`, `SessionMiddleware`, `SessionLayer`, `ApiKeyMiddleware`
 - sessions: `Session`, `SessionStore`, `InMemorySessionStore`, `RedisSessionStore`, `SessionManager`
-- authorization: `Role`, `Permission`, `RequireRole`, `RequirePermission`, `AuthorizationService`
+- authorization: `Role`, `Permission`, `RequireRole`, `RequirePermission`, `Granted`, `AuthorizationService`
 - OAuth: `OAuth2Client`, `OAuth2Config`, `ProviderConfig`, `OAuth2Provider`
 - API keys: `ApiKey`
+- security flows: `email_verification`, `password_reset`, `two_factor`, `TotpCipher`
 - errors: `AuthError`, auth `Result`
 
 ## `toxi-cache`
@@ -43,7 +44,7 @@ This page maps core public APIs so you can quickly find the right type, trait, o
 
 - queue/job: `Queue`, `QueueBackend`, `MemoryBackend`, `RedisBackend`, `PostgresBackend`
 - job model: `Job`, `JobStatus`, `JobResult`
-- workers/stats: `Worker`, `QueueStats`, `StatsTracker`
+- workers/stats: `Worker`, `WorkerHandle`, `JobRegistry`, `Failure`, `QueueStats`, `StatsTracker`
 - errors: `QueueError`, queue `Result`
 
 ## `toxi-realtime`
@@ -51,12 +52,12 @@ This page maps core public APIs so you can quickly find the right type, trait, o
 - SSE: `SseEvent`, `SseStream`, `SseConfig`
 - pubsub: `PubSub`, `Subscriber`, `Channel`
 - event: `Event`, `EventType`
-- websocket: `WebSocketConnection`, `WebSocketManager`, `WsMessage`, `WebSocketError`
+- websocket: `WebSocketConnection`, `WebSocketManager`, `Message`, `Subscription`, `Received`, `WebSocketError`
 - errors: `RealtimeError`, realtime `Result`
 
 ## `toxi-template`
 
-- rendering: `TemplateEngine`, `Template`, `Context`
+- rendering: `TemplateEngine`, `TemplateContext`, `Template`, `Context`
 - internals: `Parser`, `TemplateNode`, `Renderer`, `Filters`
 - static serving: `StaticFiles`, `serve_static`, `static_handler`
 - errors: `TemplateError`, template `Result`
@@ -119,6 +120,7 @@ This page maps core public APIs so you can quickly find the right type, trait, o
 - id utilities
 - string utilities
 - validation utilities
+- metrics: `GLOBAL_METRICS`, `MetricsRegistry`, `render_prometheus`
 
 ## `toxi-cli`
 
