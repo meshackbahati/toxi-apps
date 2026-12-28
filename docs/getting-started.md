@@ -31,21 +31,27 @@ The installed executable is `toxi`.
 Use the CLI to create a new project:
 
 ```bash
-toxi new my-awesome-app
+toxi new my-awesome-app --type fullstack
 cd my-awesome-app
 ```
 
-This creates a project with the following structure:
+Without `--type` the CLI asks which kind of project you want (it needs a
+terminal for that). The types are `fullstack`, `api`, `microservice`,
+`serverless` and `bare`.
 
-```
+A `fullstack` project looks like this:
+
+```text
 my-awesome-app/
 ├── Cargo.toml
+├── DEPLOYMENT.md
 ├── README.md
 ├── toxi.toml
 ├── migrations/
 ├── seeds/
 ├── src/
 │   ├── main.rs
+│   ├── config/
 │   ├── controllers/
 │   ├── events/
 │   ├── jobs/
@@ -54,17 +60,20 @@ my-awesome-app/
 │   ├── policies/
 │   ├── routes/
 │   ├── services/
+│   ├── utils/
 │   └── validators/
 ├── templates/
 ├── public/
 └── tests/
 ```
 
+An `api` project is the same without `templates/` and `public/`.
+
 ## Basic Application Structure
 
-Let's look at the main application file (`src/main.rs`):
+The smallest Toxi application fits in `src/main.rs`:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
 
 async fn hello_world(_req: Request) -> Result<Response> {
@@ -74,14 +83,15 @@ async fn hello_world(_req: Request) -> Result<Response> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut app = Router::new();
-    
+
     app.get("/", hello_world);
-    
-    Server::new(app)
-        .listen("127.0.0.1:3000".parse().unwrap())
-        .await
+
+    Server::new(app).listen("127.0.0.1:3000").await
 }
 ```
+
+`listen` takes a `"host:port"` string, a bare port such as `3000`, a
+`(host, port)` tuple or a `SocketAddr`.
 
 ### Running Your Application
 
@@ -105,6 +115,11 @@ Toxi provides flexible routing with support for different HTTP methods and path 
 ```rust
 use toxi::prelude::*;
 
+async fn list_users() -> Response { Response::text("all users") }
+async fn create_user() -> Response { Response::text("created") }
+async fn update_user() -> Response { Response::text("updated") }
+async fn delete_user() -> Response { Response::no_content() }
+
 let mut router = Router::new();
 
 // Different HTTP methods
@@ -114,24 +129,47 @@ router.put("/users/:id", update_user);
 router.delete("/users/:id", delete_user);
 ```
 
+There is also `router.patch`. A `HEAD` request is answered by the `GET`
+handler for the same path.
+
 ### Path Parameters
 
 Routes can include parameters using the `:name` syntax:
 
 ```rust
+use toxi::prelude::*;
+
+async fn get_user(Path(id): Path<u64>) -> Response {
+    Response::text(format!("user {id}"))
+}
+async fn get_post(Path((user_id, post_id)): Path<(u64, u64)>) -> Response {
+    Response::text(format!("post {post_id} by {user_id}"))
+}
+async fn serve_file(Path(rest): Path<String>) -> Response {
+    Response::text(rest)
+}
+
+let mut router = Router::new();
+
 // This route captures the user ID
 router.get("/users/:id", get_user);
 
 // Multiple parameters
 router.get("/users/:user_id/posts/:post_id", get_post);
 
-// Wildcards (matches any path after /files/)
-router.get("/files/*", serve_file);
+// Wildcards (matches any path after /files/, slashes included)
+router.get("/files/*path", serve_file);
 ```
+
+A literal segment wins over a `:param`, and a `:param` wins over a `*`,
+whatever order the routes were registered in.
 
 ## Request Handling
 
-Handlers are async functions that receive a `Request` (alias for `ToxiRequest`) and return a `Result<Response>` (alias for `ToxiResponse`).
+Handlers are async functions. One can take the raw `Request` (an alias
+for `ToxiRequest`), or any number of extractors, or nothing at all. It
+returns a `Response` (an alias for `ToxiResponse`), or a `Result<Response>`
+when it can fail.
 
 ### Simple Handler
 
@@ -202,11 +240,11 @@ async fn list_items(Query(params): Query<ListQuery>) -> Result<Response> {
     let page = params.page.unwrap_or(1);
     let limit = params.limit.unwrap_or(10);
     
-    Ok(json_response!({
+    Ok(Response::json(json!({
         "page": page,
         "limit": limit,
         "items": []
-    }))
+    })))
 }
 ```
 
@@ -222,32 +260,37 @@ struct UserId {
 }
 
 async fn get_user(Path(params): Path<UserId>) -> Result<Response> {
-    Ok(json_response!({
+    Ok(Response::json(json!({
         "id": params.id,
         "name": "User Name"
-    }))
+    })))
 }
 ```
 
 ## Database Integration
 
-To use the database features, enable the database feature in your `Cargo.toml`:
+`database` is one of toxi's default features, so the plain dependency
+already has the ORM. Add `sqlx` as well: a model derives `sqlx::FromRow`
+next to `Model`, and that derive only resolves when sqlx is your own
+dependency.
 
 ```toml
 [dependencies]
-toxi = { version = "4", features = ["database"] }
+toxi = "4"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.8", default-features = false }
+chrono = "0.4"
 ```
 
 ### Define a Model
 
 ```rust
 use toxi::prelude::*;
-use toxi::db::{Model, Database};
-use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 
-#[derive(Model, Serialize, Deserialize, Clone)]
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -258,18 +301,36 @@ pub struct User {
 }
 ```
 
+`created_at` and `updated_at` are filled in on write. A `deleted_at`
+field turns `delete` into a soft delete.
+
 ### Database Operations
+
+The model methods take anything that implements `Database`, such as a
+`DbPool`, and return sqlx's error, spelled `DbResult` in the prelude.
 
 ```rust
 use toxi::prelude::*;
-use toxi::db::Database;
+use sqlx::FromRow;
+
+// the User from above
+#[derive(Model, FromRow, Clone)]
+#[model(table = "users")]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
 
 // Create a user
 async fn create_user_handler(
     db: &impl Database,
     name: String,
     email: String
-) -> Result<User> {
+) -> DbResult<User> {
     let mut user = User {
         id: 0,
         name,
@@ -278,58 +339,64 @@ async fn create_user_handler(
         updated_at: chrono::Utc::now().timestamp(),
         deleted_at: None,
     };
-    
+
     user.create(db).await?;
     Ok(user)
 }
 
 // Find a user by ID
-async fn find_user_handler(db: &impl Database, id: i64) -> Result<Option<User>> {
+async fn find_user_handler(db: &impl Database, id: i64) -> DbResult<Option<User>> {
     User::find(db, id).await
 }
 
 // Get all users
-async fn all_users_handler(db: &impl Database) -> Result<Vec<User>> {
+async fn all_users_handler(db: &impl Database) -> DbResult<Vec<User>> {
     User::all(db).await
 }
 ```
 
 ## Adding Middleware
 
-Toxi integrates with the `tower` ecosystem for middleware. Use `ServiceBuilder` to compose middleware:
+Toxi integrates with the `tower` ecosystem for middleware. Use `ServiceBuilder` to compose middleware, and set CORS on the server:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi_middleware::{ServiceBuilder, LoggerLayer, CorsLayer};
+
+async fn handler() -> Response {
+    Response::text("hello")
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut router = Router::new();
     router.get("/", handler);
-    
+
     // Add middleware
     let service = ServiceBuilder::new()
-        .layer(LoggerLayer)              // Log requests/responses
-        .layer(CorsLayer::permissive()) // Allow cross-origin requests
+        .layer(LoggerLayer) // Log requests/responses
         .service(router);
-    
+
     Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
+        .with_cors(CorsConfig::permissive()) // Allow cross-origin requests
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
+
+CORS lives on the server rather than in the middleware stack so that it
+reaches error responses too.
 
 ## Complete Example: User API
 
 Here's a complete example of a user management API:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi::db::{Model, Database, DbPool};
-use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 use std::sync::Arc;
 
-#[derive(Model, Serialize, Deserialize, Clone)]
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -365,11 +432,10 @@ async fn create_user(
         created_at: chrono::Utc::now().timestamp(),
         updated_at: chrono::Utc::now().timestamp(),
     };
-    
-    user.create(&state.db).await
-        .map_err(|e| Error::Server(format!("Database error: {}", e)))?;
-    
-    Ok(json_response!(user))
+
+    user.create(&state.db).await.map_err(Error::internal)?;
+
+    Ok(Response::json(user).with_status(StatusCode::CREATED))
 }
 
 async fn get_user(
@@ -377,22 +443,21 @@ async fn get_user(
     Path(params): Path<UserIdParam>
 ) -> Result<Response> {
     match User::find(&state.db, params.id).await {
-        Ok(Some(user)) => Ok(json_response!(user)),
-        Ok(None) => Err(Error::NotFound),
-        Err(e) => Err(Error::Server(format!("Database error: {}", e))),
+        Ok(Some(user)) => Ok(Response::json(user)),
+        Ok(None) => Err(Error::NotFound(format!("user {}", params.id))),
+        Err(e) => Err(Error::internal(e)),
     }
 }
 
 async fn list_users(
     State(state): State<Arc<AppState>>
 ) -> Result<Response> {
-    let users = User::all(&state.db).await
-        .map_err(|e| Error::Server(format!("Database error: {}", e)))?;
-    
-    Ok(json_response!({
+    let users = User::all(&state.db).await.map_err(Error::internal)?;
+
+    Ok(Response::json(json!({
+        "total": users.len(),
         "users": users,
-        "total": users.len()
-    }))
+    })))
 }
 
 async fn update_user(
@@ -402,18 +467,17 @@ async fn update_user(
 ) -> Result<Response> {
     let mut user = match User::find(&state.db, params.id).await {
         Ok(Some(u)) => u,
-        Ok(None) => return Err(Error::NotFound),
-        Err(e) => return Err(Error::Server(format!("Database error: {}", e))),
+        Ok(None) => return Err(Error::NotFound(format!("user {}", params.id))),
+        Err(e) => return Err(Error::internal(e)),
     };
-    
+
     user.name = payload.name;
     user.email = payload.email;
     user.updated_at = chrono::Utc::now().timestamp();
-    
-    user.update(&state.db).await
-        .map_err(|e| Error::Server(format!("Database error: {}", e)))?;
-    
-    Ok(json_response!(user))
+
+    user.update(&state.db).await.map_err(Error::internal)?;
+
+    Ok(Response::json(user))
 }
 
 async fn delete_user(
@@ -422,24 +486,23 @@ async fn delete_user(
 ) -> Result<Response> {
     let user = match User::find(&state.db, params.id).await {
         Ok(Some(u)) => u,
-        Ok(None) => return Err(Error::NotFound),
-        Err(e) => return Err(Error::Server(format!("Database error: {}", e))),
+        Ok(None) => return Err(Error::NotFound(format!("user {}", params.id))),
+        Err(e) => return Err(Error::internal(e)),
     };
-    
-    user.delete(&state.db).await
-        .map_err(|e| Error::Server(format!("Database error: {}", e)))?;
-    
-    Ok(json_response!({ "message": "User deleted" }))
+
+    user.delete(&state.db).await.map_err(Error::internal)?;
+
+    Ok(Response::json(json!({ "message": "User deleted" })))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     // Initialize database
-    let db = DbPool::connect("sqlite::memory:").await?;
-    
+    let db = DbPool::connect("sqlite::memory:").await.map_err(Error::internal)?;
+
     // Prepare application state
     let state = Arc::new(AppState { db });
-    
+
     // Create router with routes
     let mut router = Router::new();
     router.get("/users", list_users);
@@ -447,15 +510,15 @@ async fn main() -> Result<()> {
     router.get("/users/:id", get_user);
     router.put("/users/:id", update_user);
     router.delete("/users/:id", delete_user);
-    
+
     // Inject state into router
-    let router = router.with_state(state);
-    
+    router.with_state(state);
+
     // Add middleware
     let service = ServiceBuilder::new()
         .layer(LoggerLayer)
         .service(router);
-    
+
     println!("User API server starting on http://127.0.0.1:3000");
     println!("Available endpoints:");
     println!("   GET    /users          - List all users");
@@ -463,12 +526,13 @@ async fn main() -> Result<()> {
     println!("   GET    /users/:id      - Get user by ID");
     println!("   PUT    /users/:id      - Update user");
     println!("   DELETE /users/:id      - Delete user");
-    
-    Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
-        .await
+
+    Server::new(service).listen("127.0.0.1:3000").await
 }
 ```
+
+The example expects a `users` table to exist. Create it with a migration
+(`toxi migrate create create_users_table`, then `toxi migrate`).
 
 ## Testing Your Application
 
@@ -478,8 +542,8 @@ To run tests:
 # Run all tests
 cargo test
 
-# Run tests with specific features
-cargo test --features database
+# Run only the integration test file the CLI generated
+cargo test --test integration_test
 
 # Run tests with output
 cargo test -- --nocapture
@@ -502,5 +566,5 @@ A typical development workflow:
 - [Authentication Guide](authentication.md) - Add user authentication
 - [Templating Guide](templating.md) - Server-side rendering
 - [Middleware Guide](middleware.md) - Add functionality with middleware
-- [API Reference](api-reference.md) - Complete API documentation
-- [Advanced Features](advanced-features.md) - Explore advanced functionality
+- [API Reference](api.md) - Complete API documentation
+- [Features](features.md) - Explore advanced functionality
