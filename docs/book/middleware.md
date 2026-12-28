@@ -1,635 +1,752 @@
 # Middleware
 
-Middleware in Toxi provides a way to modify requests and responses globally or for specific routes. This chapter covers how to create, use, and compose middleware.
+Middleware is code that runs around your handlers: it sees the request on
+the way in and the response on the way out. In Toxi a middleware is a
+`tower::Layer`. You stack layers with `ServiceBuilder` around a `Router`,
+and the result is a service you hand to `Server::new`. The ready-made
+layers (request ids, access logs, metrics, security headers, CSRF,
+compression, response caching) come from `toxi-middleware`; JWT and session
+layers come from `toxi-auth`. CORS is not a layer at all: it is a setting on
+the server.
 
-## Overview
+## Enabling it
 
-Middleware in Toxi is a function that sits between the server and your route handlers. It can:
-- Modify incoming requests
-- Modify outgoing responses
-- Perform authentication/validation
-- Log requests and responses
-- Handle cross-cutting concerns
+`toxi-middleware` is always part of the facade, as `toxi::middleware`:
 
-> **Note**: Toxi middleware is a `tower::Layer` stacked with `ServiceBuilder`
-> around a `Router` (or a layer on `Router::layer` whose service implements
-> `Endpoint`). The `async fn(Request, Next)` examples in the first part of this
-> chapter are sketches of what such a layer does; they do not compile, because
-> there is no `Next` type and no `router.middleware()`. The built-in layers and
-> CORS sections at the end show the real API.
-
-## Basic Middleware
-
-A basic middleware function has the signature `async fn(Request, Next) -> Result<Response>`:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-
-async fn basic_middleware(req: Request, next: Next) -> Result<Response> {
-    // Process request before handler
-    println!("Request received: {} {}", req.method(), req.uri());
-    
-    // Call the next handler in the chain
-    let response = next.run(req).await?;
-    
-    // Process response after handler
-    println!("Response sent with status: {}", response.status());
-    
-    Ok(response)
-}
+```toml
+[dependencies]
+toxi = "4"
+tokio = { version = "1", features = ["full"] }
 ```
 
-## Adding Middleware to Routes
+`toxi::prelude::*` brings in `ServiceBuilder`, `LoggerLayer`, `CacheLayer`,
+`CacheConfig`, `MetricsLayer`, `RequestIdLayer` and `RequestId`. The rest
+(`SecurityHeadersLayer`, `CsrfLayer`, `CompressLayer`, `RateLimiter`,
+`TimeoutMiddleware` and their config types) are imported from
+`toxi::middleware`. `tower` itself is re-exported as `toxi::middleware::tower`,
+so writing your own layer needs no extra dependency.
 
-You can add middleware to specific routes:
+Two facade features touch middleware:
 
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
+| Feature | Adds |
+|---|---|
+| `database` (default) | `RateLimiter::with_db`, which also writes counts to a `rate_limits` table |
+| `tower-http-full` (in `full`) | every tower-http layer, and the `toxi::middleware::CompressionLayer` re-export |
 
-async fn handler(_req: Request) -> Result<Response> {
-    Ok(Response::text("Hello from protected route".to_string()))
-}
+None of the Toxi layers on this page need `tower-http-full`. It only matters
+if you want tower-http's own layers, which work on plain `http` services and
+do not wrap a Toxi `Router` (see [Gotchas](#gotchas)). `AuthLayer` and
+`SessionLayer` come with the `auth` feature, which is on by default.
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut app = Application::new(());
-    
-    // Add middleware to a specific route
-    app.router_mut().get("/protected")
-        .middleware(basic_middleware)
-        .handler(handler);
-    
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
-}
-```
-
-## Global Middleware
-
-Add middleware to apply to all routes:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-
-async fn global_middleware(req: Request, next: Next) -> Result<Response> {
-    println!("Global middleware: {}", req.uri());
-    next.run(req).await
-}
-
-async fn home(_req: Request) -> Result<Response> {
-    Ok(Response::text("Home page".to_string()))
-}
-
-async fn about(_req: Request) -> Result<Response> {
-    Ok(Response::text("About page".to_string()))
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut app = Application::new(());
-    
-    // Add global middleware
-    app.router_mut().middleware(global_middleware);
-    
-    app.router_mut().get("/", home);
-    app.router_mut().get("/about", about);
-    
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
-}
-```
-
-## Request/Response Modification
-
-Middleware can modify both requests and responses:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-
-async fn request_modifier(req: Request, next: Next) -> Result<Response> {
-    // Modify the request (e.g., add headers)
-    let mut req = req;
-    req.headers_mut().insert("X-Request-Processed", "true".parse().unwrap());
-    
-    let mut response = next.run(req).await?;
-    
-    // Modify the response
-    response.headers_mut().insert("X-Response-Processed", "true".parse().unwrap());
-    
-    Ok(response)
-}
-
-async fn response_modifier(req: Request, next: Next) -> Result<Response> {
-    let start_time = std::time::Instant::now();
-    let mut response = next.run(req).await?;
-    let duration = start_time.elapsed();
-    
-    // Add timing information to response
-    response.headers_mut().insert(
-        "X-Response-Time", 
-        format!("{:.2?}", duration).parse().unwrap()
-    );
-    
-    Ok(response)
-}
-```
-
-## Authentication Middleware
-
-A common use case is authentication:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-
-async fn auth_middleware(req: Request, next: Next) -> Result<Response> {
-    // Check for authentication token
-    let auth_header = req.headers()
-        .get("authorization")
-        .and_then(|hv| hv.to_str().ok());
-    
-    match auth_header {
-        Some(token) if token.starts_with("Bearer ") => {
-            let token = token.trim_start_matches("Bearer ");
-            
-            if validate_token(token).await {
-                // Token is valid, continue with request
-                next.run(req).await
-            } else {
-                // Invalid token
-                Err(Error::Unauthorized("Invalid token".to_string()))
-            }
-        }
-        _ => {
-            // No valid token provided
-            Err(Error::Unauthorized("Missing or invalid authorization header".to_string()))
-        }
-    }
-}
-
-async fn validate_token(_token: &str) -> bool {
-    // In a real app, validate against your auth system
-    _token == "valid-token"
-}
-
-async fn protected_route(_req: Request) -> Result<Response> {
-    Ok(json_response!({ "message": "Access granted" }))
-}
-```
-
-## Logging Middleware
-
-A comprehensive logging middleware:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-use chrono::Utc;
-
-async fn logging_middleware(req: Request, next: Next) -> Result<Response> {
-    let start = std::time::Instant::now();
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let user_agent = req.headers()
-        .get("user-agent")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    
-    println!(
-        "[{}] {} {} - User-Agent: {}",
-        Utc::now().format("%Y-%m-%d %H:%M:%S"),
-        method,
-        uri,
-        user_agent
-    );
-    
-    let response = next.run(req).await?;
-    let duration = start.elapsed();
-    
-    println!(
-        "[{}] {} {} - {} - {:.2?}",
-        Utc::now().format("%Y-%m-%d %H:%M:%S"),
-        method,
-        uri,
-        response.status(),
-        duration
-    );
-    
-    Ok(response)
-}
-```
-
-## CORS Middleware
-
-Cross-Origin Resource Sharing middleware:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
-
-async fn cors_middleware(req: Request, next: Next) -> Result<Response> {
-    // Handle preflight requests
-    if req.method() == http::Method::OPTIONS {
-        let mut response = Response::ok();
-        set_cors_headers(response.headers_mut());
-        return Ok(response);
-    }
-    
-    let mut response = next.run(req).await?;
-    set_cors_headers(response.headers_mut());
-    
-    Ok(response)
-}
-
-fn set_cors_headers(headers: &mut http::HeaderMap) {
-    headers.insert(
-        "Access-Control-Allow-Origin", 
-        "*".parse().unwrap()
-    );
-    headers.insert(
-        "Access-Control-Allow-Methods", 
-        "GET, POST, PUT, DELETE, OPTIONS".parse().unwrap()
-    );
-    headers.insert(
-        "Access-Control-Allow-Headers", 
-        "Content-Type, Authorization".parse().unwrap()
-    );
-}
-```
-
-### Framework-Level CORS (Recommended)
-
-Toxi provides a built-in CORS implementation, set on the server. This is simpler and doesn't require writing custom middleware:
+## A whole program
 
 ```rust,no_run
 use toxi::prelude::*;
+use toxi::middleware::{CompressLayer, SecurityHeadersLayer};
+
+async fn hello(_req: Request) -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+async fn whoami(req: Request) -> Result<Response> {
+    let id = req
+        .extensions()
+        .get::<RequestId>()
+        .map(RequestId::as_str)
+        .unwrap_or("none");
+    Ok(Response::text(format!("request {id}")))
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut router = Router::new();
-    router.get("/", || async { Response::text("hi") });
+    router.get("/", hello);
+    router.get("/whoami", whoami);
 
-    Server::new(router)
-        .with_cors(CorsConfig {
-            allowed_origins: vec!["http://localhost:3000".to_string()],
-            allowed_methods: vec!["GET".to_string(), "POST".to_string(), "PUT".to_string(), "DELETE".to_string()],
-            allowed_headers: vec!["Content-Type".to_string(), "Authorization".to_string()],
-            allow_credentials: true,
-            max_age: 3600,
-        })
+    // first .layer() is the outermost
+    let service = ServiceBuilder::new()
+        .layer(RequestIdLayer::new())
+        .layer(LoggerLayer)
+        .layer(SecurityHeadersLayer::with_defaults())
+        .layer(CompressLayer::new())
+        .service(router);
+
+    Server::new(service)
+        .with_cors(CorsConfig::permissive())
         .listen("127.0.0.1:3000")
         .await
 }
 ```
 
-For development, you can use the permissive config:
+`LoggerLayer` writes through the `log` crate at `Info` level, so you only
+see its lines with a logger installed (for example `env_logger`).
 
-```rust,no_run
-# use toxi::prelude::*;
-# async fn demo(router: Router) -> Result<()> {
-Server::new(router)
-    .with_cors(CorsConfig::permissive())
-    .listen("127.0.0.1:3000")
+## How a stack runs
+
+`ServiceBuilder::new().layer(A).layer(B).service(router)` builds `A(B(router))`.
+A request passes A, then B, then reaches the router; the response comes back
+through B, then A. A layer may also answer on its own without calling the
+layers below it (a CSRF failure, a cache hit).
+
+You can check a stack without a socket. `toxi_testing::TestServer` calls any
+`Service<Request, Response = Response>` in process:
+
+```rust
+use toxi::prelude::*;
+use toxi::middleware::SecurityHeadersLayer;
+use toxi_testing::{TestRequest, TestServer};
+
+async fn hello(_req: Request) -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut router = Router::new();
+router.get("/", hello);
+
+let service = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(SecurityHeadersLayer::with_defaults())
+    .service(router);
+
+let mut server = TestServer::new(service);
+let res = server
+    .call(TestRequest::get("/").header("x-request-id", "abc-123").build_toxi())
     .await
+    .unwrap();
+
+assert_eq!(res.headers()["x-request-id"], "abc-123");
+assert_eq!(res.headers()["x-frame-options"], "SAMEORIGIN");
 # }
 ```
 
-The framework-level CORS automatically:
-- Answers OPTIONS preflight requests
-- Adds CORS headers to every response, errors included
-- Supports wildcard (`*`) or specific origins
-- Configures allowed methods, headers, credentials, and cache duration
+An order that works for the built-in layers:
 
-## Rate Limiting Middleware
-
-Simple rate limiting middleware:
-
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
+```rust
 use toxi::prelude::*;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use toxi::middleware::{CompressLayer, CsrfLayer, SecurityHeadersLayer};
+# async fn hello(_req: Request) -> Result<Response> { Ok(Response::text("hi")) }
+# fn main() {
+# let mut router = Router::new();
+# router.get("/", hello);
 
-struct RateLimiter {
-    requests: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
-    max_requests: u32,
-    window_duration: Duration,
-}
-
-impl RateLimiter {
-    fn new(max_requests: u32, window_seconds: u64) -> Self {
-        Self {
-            requests: Arc::new(Mutex::new(HashMap::new())),
-            max_requests,
-            window_duration: Duration::from_secs(window_seconds),
-        }
-    }
-    
-    fn is_allowed(&self, key: &str) -> bool {
-        let mut requests = self.requests.lock().unwrap();
-        
-        let now = Instant::now();
-        let window_start = now - self.window_duration;
-        
-        // Clean old requests
-        if let Some(times) = requests.get_mut(key) {
-            times.retain(|time| *time > window_start);
-        }
-        
-        // Check if we're over the limit
-        let current_count = requests
-            .entry(key.to_string())
-            .or_insert_with(Vec::new)
-            .len();
-        
-        if current_count < self.max_requests as usize {
-            requests.get_mut(key).unwrap().push(now);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-async fn rate_limit_middleware(
-    req: Request, 
-    next: Next
-) -> Result<Response> {
-    // Create a rate limiter (in a real app, this would be shared state)
-    thread_local! {
-        static RATE_LIMITER: RateLimiter = RateLimiter::new(10, 60); // 10 requests per minute
-    }
-    
-    let client_ip = req.headers()
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    
-    if !RATE_LIMITER.with(|limiter| limiter.is_allowed(&client_ip)) {
-        return Err(Error::RateLimited);
-    }
-    
-    next.run(req).await
-}
+let service = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(LoggerLayer)
+    .layer(MetricsLayer)
+    .layer(SecurityHeadersLayer::with_defaults())
+    .layer(CsrfLayer::with_defaults())
+    .layer(CacheLayer::new(CacheConfig::default()))
+    .layer(CompressLayer::new())
+    .service(router);
+# let _ = service;
+# }
 ```
 
-## Middleware Composition
+- `RequestIdLayer` above `LoggerLayer`, or log lines carry no `rid=`.
+- `CacheLayer` below `CsrfLayer` and any auth layer: a hit returns straight
+  away and skips everything beneath it.
+- `CompressLayer` last, next to the router, so it sees the handler's body.
 
-You can compose multiple middleware functions:
+## The built-in layers
 
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
-use toxi::prelude::*;
+### Request ids
 
-async fn middleware_a(req: Request, next: Next) -> Result<Response> {
-    println!("A: Before");
-    let result = next.run(req).await;
-    println!("A: After");
-    result
-}
+`RequestIdLayer::new()` keeps the caller's `x-request-id` when it is 1 to
+128 visible ASCII characters with no `"` or `\`, and otherwise makes a new
+UUIDv4. The id goes into the request extensions as `RequestId` (read it as
+in `whoami` above, `as_str()` gives the text) and back out as `x-request-id`
+on the response.
 
-async fn middleware_b(req: Request, next: Next) -> Result<Response> {
-    println!("B: Before");
-    let result = next.run(req).await;
-    println!("B: After");
-    result
-}
+### Access logs
 
-async fn middleware_c(req: Request, next: Next) -> Result<Response> {
-    println!("C: Before");
-    let result = next.run(req).await;
-    println!("C: After");
-    result
-}
+`LoggerLayer` is a unit struct, used as `LoggerLayer`. One line per request:
 
-async fn handler(_req: Request) -> Result<Response> {
-    println!("Handler executed");
-    Ok(Response::text("Response".to_string()))
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut app = Application::new(());
-    
-    // Middlewares are executed in the order they're added
-    app.router_mut().middleware(middleware_a);
-    app.router_mut().middleware(middleware_b);
-    app.router_mut().middleware(middleware_c);
-    
-    app.router_mut().get("/", handler);
-    
-    app.run().await;
-    // Alternative: Router::new() → router.middleware(...) → router.get(...) → Server::new(router).listen(addr)
-}
-
-// Output would be:
-// A: Before
-// B: Before
-// C: Before
-// Handler executed
-// C: After
-// B: After
-// A: After
+```text
+GET /users 200 (4ms) rid=0cced0f1-cb46-4746-97e8-59aa5e4c952f
+POST /users 400 Bad request: name is required (1ms) rid=...
 ```
 
-## Error Handling in Middleware
+### Metrics
 
-Middleware can catch and handle errors:
+`MetricsLayer` records each request's path, duration and outcome (a status
+of 400 or more, or an error, is a failure) in `toxi::utils::GLOBAL_METRICS`,
+and counts requests in flight. Serve them for Prometheus:
 
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
+```rust
 use toxi::prelude::*;
 
-async fn error_handling_middleware(req: Request, next: Next) -> Result<Response> {
-    match next.run(req).await {
-        Ok(response) => Ok(response),
-        Err(Error::NotFound) => {
-            Ok(json_response!({
-                "error": "Resource not found",
-                "code": 404
-            }))
-        }
-        Err(Error::Unauthorized(msg)) => {
-            Ok(json_response!({
-                "error": "Unauthorized",
-                "message": msg,
-                "code": 401
-            }))
-        }
-        Err(other_error) => Err(other_error),
-    }
+async fn metrics(_req: Request) -> Result<Response> {
+    Ok(Response::text(toxi::utils::render_prometheus()))
 }
+# fn main() {
+# let mut router = Router::new();
+# router.get("/metrics", metrics);
+# let _ = ServiceBuilder::new().layer(MetricsLayer).service(router);
+# }
 ```
 
-## Conditional Middleware
+Paths are recorded as sent, so `/users/1` and `/users/2` are separate
+entries. At most 1024 paths are tracked; the rest are counted under
+`<other>`.
 
-Apply middleware conditionally:
+### Security headers
 
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
+```rust
+use toxi::middleware::{FrameOptions, SecurityHeadersConfig, SecurityHeadersLayer};
+
+let _defaults = SecurityHeadersLayer::with_defaults();
+
+let _custom = SecurityHeadersLayer::new(SecurityHeadersConfig {
+    csp: Some("default-src 'self'; img-src https:".to_string()),
+    frame_options: FrameOptions::Deny,
+    ..SecurityHeadersConfig::default()
+});
+```
+
+| Field | Default | Header |
+|---|---|---|
+| `csp` | `Some("default-src 'self'")` | `content-security-policy` |
+| `hsts_max_age` | `Some(31536000)` | `strict-transport-security: max-age=N; includeSubDomains` |
+| `frame_options` | `SameOrigin` | `x-frame-options` (`Allow` sends none) |
+| `content_type_options` | `true` | `x-content-type-options: nosniff` |
+| `xss_protection` | `true` | `x-xss-protection: 1; mode=block` |
+| `referrer_policy` | `Some("strict-origin-when-cross-origin")` | `referrer-policy` |
+
+`None` or `false` leaves a header off. Each one replaces whatever the
+handler set. HSTS always includes `includeSubDomains`, so every subdomain
+must serve HTTPS before you send it for a year.
+
+### CSRF
+
+`POST`, `PUT`, `PATCH` and `DELETE` must carry the same token in the
+`x-csrf-token` header and the `csrf_token` cookie. A request without the
+cookie gets one on its response
+(`HttpOnly; Secure; SameSite=Strict; Path=/`). A missing token is
+`Error::BadRequest("Missing CSRF token")`, a mismatch is
+`Error::BadRequest("Invalid CSRF token")`, and the handler does not run.
+
+```rust
 use toxi::prelude::*;
+use toxi::middleware::{CsrfConfig, CsrfLayer};
+use toxi_testing::{TestRequest, TestServer};
 
-async fn conditional_middleware(req: Request, next: Next) -> Result<Response> {
-    // Only apply to certain paths
-    if req.uri().path().starts_with("/api/") {
-        println!("API request: {}", req.uri());
-    }
-    
-    next.run(req).await
+async fn save(_req: Request) -> Result<Response> {
+    Ok(Response::text("saved"))
 }
 
-async fn api_handler(_req: Request) -> Result<Response> {
-    Ok(json_response!({ "endpoint": "api" }))
-}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut router = Router::new();
+router.get("/form", save);
+router.post("/form", save);
+router.post("/webhooks/stripe", save);
 
-async fn web_handler(_req: Request) -> Result<Response> {
-    Ok(Response::text("Web page".to_string()))
-}
+let csrf = CsrfLayer::new(CsrfConfig {
+    exempt_paths: vec!["/webhooks/".to_string()],
+    ..CsrfConfig::default()
+});
+let mut server = TestServer::new(ServiceBuilder::new().layer(csrf).service(router));
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut app = Application::new(());
-    app.router_mut().middleware(conditional_middleware);
-    
-    app.router_mut().get("/api/data", api_handler);
-    app.router_mut().get("/web/page", web_handler);
-    
-    app.run().await;
-    // Alternative: Router::new() → router.middleware(...) → Server::new(router).listen(addr)
-}
+// a GET hands out the cookie
+let page = server.call(TestRequest::get("/form").build_toxi()).await.unwrap();
+let cookie = page.headers()["set-cookie"].to_str().unwrap();
+assert!(cookie.starts_with("csrf_token="));
+
+// a POST without the token never reaches the handler
+let err = server.call(TestRequest::post("/form").build_toxi()).await.err().unwrap();
+assert_eq!(err.status_code(), StatusCode::BAD_REQUEST);
+
+// exempt prefix
+assert!(server.call(TestRequest::post("/webhooks/stripe").build_toxi()).await.is_ok());
+# }
 ```
 
-## Stateful Middleware
+The cookie is `HttpOnly`, so page JavaScript cannot read it. Render the
+token into the page from the server (a hidden field or a meta tag) and send
+it back in `x-csrf-token`. `exempt_paths` are prefixes: `"/web"` also
+matches `/webhooks` and `/website`, so end them with `/` where it matters.
 
-Middleware can use application state:
+### Compression
 
-```rust,ignore
-// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
+`CompressLayer` gzips or deflates the response, whichever the client's
+`accept-encoding` lists first (`br` and `q=0` entries are ignored).
+
+```rust
 use toxi::prelude::*;
-use std::sync::Arc;
+use toxi::middleware::CompressLayer;
+use toxi_testing::{TestRequest, TestServer};
 
-#[derive(Clone)]
-struct AppState {
-    maintenance_mode: bool,
+async fn big(_req: Request) -> Result<Response> {
+    Ok(Response::text("toxi ".repeat(1000)))
 }
 
-async fn stateful_middleware(
-    req: Request,
-    next: Next,
-    State(state): State<Arc<AppState>>
-) -> Result<Response> {
-    if state.maintenance_mode && req.method() != http::Method::GET {
-        return Err(Error::ServiceUnavailable("Maintenance mode".to_string()));
-    }
-    
-    next.run(req).await
-}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut router = Router::new();
+router.get("/", big);
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let app_state = Arc::new(AppState {
-        maintenance_mode: false,
-    });
-    
-    let mut app = Application::new(app_state.clone());
-    app.router_mut().middleware(stateful_middleware);
-    
-    // ... add routes
-    
-    app.run().await;
-    // Alternative: Router::new() → router.with_state(state) → Server::new(router).listen(addr)
-}
+let layer = CompressLayer::new().level(6).min_size(1024); // defaults: 4, 1024
+let mut server = TestServer::new(ServiceBuilder::new().layer(layer).service(router));
+
+let res = server
+    .call(TestRequest::get("/").header("accept-encoding", "gzip").build_toxi())
+    .await
+    .unwrap();
+assert_eq!(res.headers()["content-encoding"], "gzip");
+# }
 ```
 
-## Built-in Middleware
+It leaves alone responses that already have `content-encoding`, bodies
+under `min_size`, bodies that would not shrink, and content types other
+than `text/*` or ones containing `json`, `javascript`, `xml`, `html`,
+`yaml`, `csv`, `wasm` or `x-shellscript`. The whole body is held in memory
+while it is compressed, so serve large downloads with a type outside that
+list. `vary: accept-encoding` is added whenever the client offered an
+encoding.
 
-Toxi provides several built-in middleware layers in `toxi::middleware`:
-`RequestIdLayer`, `LoggerLayer`, `MetricsLayer`, `SecurityHeadersLayer`,
-`CsrfLayer`, `CompressLayer` and `CacheLayer`. Stack them with
-`ServiceBuilder`; the first `.layer()` is the outermost:
+### Response cache
 
-```rust,no_run
+`CacheLayer` keeps successful responses in memory, shared by every clone of
+the layer, and serves them again with `x-cache: HIT` and `age`.
+
+```rust
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use toxi::prelude::*;
-use toxi::middleware::{CompressLayer, LoggerLayer, RequestIdLayer, SecurityHeadersLayer};
-# async fn home(_req: Request) -> Result<Response> { Ok(Response::text("Home page")) }
+use toxi_testing::{TestRequest, TestServer};
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let mut router = Router::new();
-    router.get("/", home);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    let service = ServiceBuilder::new()
-        .layer(RequestIdLayer::new())                 // x-request-id in and out
-        .layer(LoggerLayer)                           // one log line per request
-        .layer(SecurityHeadersLayer::with_defaults())
-        .layer(CompressLayer::new())
-        .service(router);
-
-    Server::new(service).listen("127.0.0.1:3000").await
+async fn report(_req: Request) -> Result<Response> {
+    CALLS.fetch_add(1, Ordering::SeqCst);
+    Ok(Response::text("expensive"))
 }
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut router = Router::new();
+router.get("/report", report);
+
+let cache = CacheLayer::builder()
+    .max_entries(5_000)
+    .max_bytes(32 * 1024 * 1024)
+    .default_ttl(Duration::from_secs(60))
+    .build();
+let mut server = TestServer::new(ServiceBuilder::new().layer(cache).service(router));
+
+server.call(TestRequest::get("/report").build_toxi()).await.unwrap();
+let second = server.call(TestRequest::get("/report").build_toxi()).await.unwrap();
+
+assert_eq!(second.headers()["x-cache"], "HIT");
+assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+# }
 ```
 
-Rate limiting is a `RateLimiter` you call from a handler rather than a layer:
+| Setting | Default |
+|---|---|
+| `max_entries` | 1000 |
+| `max_bytes` | 64 MiB (bodies, headers and keys) |
+| `max_body_bytes` | 1 MiB per body |
+| `default_ttl` | 300 s, overridden by the response's `cache-control: max-age` |
+| `cache_get` / `cache_post` | `true` / `false` |
+
+The key is the method, the full URI with query, and `accept-encoding` (plus
+a hash of the body for `POST`). Never stored: error statuses, responses
+with `set-cookie`, `cache-control` of `no-store`, `private`, `no-cache` or
+`max-age=0`, a `vary` naming anything but `accept-encoding`, and streamed
+bodies. A request with `cache-control: no-store` bypasses the cache;
+`no-cache` skips the lookup but stores the fresh response.
+
+## Helpers that are not layers
+
+### Rate limiting
+
+`RateLimiter` is a sliding window counter you call yourself, from a handler
+or from a layer of your own ([Production](./production.md#security-hardening)
+wraps one in a router layer).
 
 ```rust
 use std::sync::LazyLock;
 use toxi::prelude::*;
 use toxi::middleware::{RateLimitConfig, RateLimiter};
 
-// 100 requests per minute
 static LIMITER: LazyLock<RateLimiter> = LazyLock::new(|| {
     RateLimiter::new(RateLimitConfig {
-        requests_per_minute: 100,
-        requests_per_hour: None,
+        requests_per_minute: 30,
+        requests_per_hour: Some(500),
     })
 });
 
-async fn api_handler(req: Request) -> Result<Response> {
-    let client = req
+async fn create_order(req: Request) -> Result<Response> {
+    let caller = req
         .headers()
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown");
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("anonymous");
 
-    if !LIMITER.check(client, "api_handler").await {
-        return Err(Error::RateLimited("slow down".to_string()));
+    if !LIMITER.check(caller, "create_order").await {
+        return Err(Error::RateLimited("slow down".into()));
     }
-    Ok(Response::text("ok"))
+    Ok(Response::text("created"))
+}
+# fn main() { let mut r = Router::new(); r.post("/orders", create_order); }
+```
+
+`check` counts the request when it allows it, so call it once per request;
+`get_remaining` looks without counting. Pass a route name as the second
+argument, not the URL path, or `/users/1` and `/users/2` get separate
+allowances. `RateLimitConfig::default()` is 60 a minute and 1000 an hour.
+Idle callers are dropped over time; `cleanup()` drops them now.
+
+### Timeouts
+
+`TimeoutMiddleware` puts a deadline on any future. Wrap the slow call inside
+a handler so you decide what the client gets:
+
+```rust
+use std::time::Duration;
+use toxi::prelude::*;
+use toxi::middleware::TimeoutMiddleware;
+
+async fn upstream() -> String {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    "late".into()
+}
+
+async fn proxy(_req: Request) -> Result<Response> {
+    match TimeoutMiddleware::new(Duration::from_millis(10)).wrap(upstream()).await {
+        Ok(body) => Ok(Response::text(body)),
+        Err(_elapsed) => Err(Error::ServiceUnavailable("upstream timed out".into())),
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let err = proxy(toxi_testing::TestRequest::get("/").build_toxi()).await.err().unwrap();
+# assert_eq!(err.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+# }
+```
+
+`TimeoutMiddleware::seconds(5)` is the shorthand. The only error is
+`TimeoutError::Elapsed`.
+
+## Authentication and sessions
+
+`toxi::auth` has two tower layers that go in the same `ServiceBuilder`.
+
+`AuthLayer::new(secret)` requires an `Authorization: Bearer` JWT on every
+request. A valid token puts its `Claims` in the request extensions (and the
+subject as an `i64`, when it parses); a missing or bad one is
+`Error::Unauthorized`.
+
+```rust
+use toxi::prelude::*;
+use toxi::auth::{create_token, middleware::AuthLayer, Claims};
+use toxi_testing::{TestRequest, TestServer};
+
+async fn me(req: Request) -> Result<Response> {
+    let sub = req.extensions().get::<Claims>().map(|c| c.sub.clone()).unwrap_or_default();
+    Ok(Response::text(sub))
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let secret = "a-long-random-signing-secret".to_string();
+
+let mut router = Router::new();
+router.get("/me", me);
+
+let service = ServiceBuilder::new()
+    .layer(AuthLayer::new(secret.clone()))
+    .service(router);
+let mut server = TestServer::new(service);
+
+let err = server.call(TestRequest::get("/me").build_toxi()).await.err().unwrap();
+assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+
+let token = create_token("42".to_string(), &secret, 3600).unwrap();
+let res = server
+    .call(TestRequest::get("/me").header("authorization", format!("Bearer {token}")).build_toxi())
+    .await
+    .unwrap();
+assert_eq!(res.status(), StatusCode::OK);
+# }
+```
+
+`SessionLayer` loads the session named by the `toxi_session` cookie and
+puts it in the extensions as `Arc<Session>`, with the user id as a `String`
+(and an `i64` when it parses). It refreshes the cookie on responses to
+requests that carried a live session. It does not create sessions: do that
+at sign-in with `SessionManager` and set the cookie yourself.
+
+```rust
+use std::sync::Arc;
+use toxi::prelude::*;
+use toxi::auth::{InMemorySessionStore, SessionLayer};
+# async fn hello(_req: Request) -> Result<Response> { Ok(Response::text("hi")) }
+# fn main() {
+# let mut router = Router::new();
+# router.get("/", hello);
+
+let store = Arc::new(InMemorySessionStore::new());
+
+// secure + http_only cookie, one hour; or SessionLayer::new(store, secure, http_only, ttl_secs)
+let service = ServiceBuilder::new()
+    .layer(SessionLayer::with_defaults(store))
+    .service(router);
+# let _ = service;
+# }
+```
+
+Both wrap everything below them. To guard only some routes, use a router
+layer (next section) or check the claims in the handler. See
+[Authentication](./authentication.md) for issuing tokens and sessions.
+
+## Writing your own
+
+There are two places a layer of your own can go.
+
+### Around some routes: `Router::layer`
+
+`Router::layer` takes a layer whose service implements
+`toxi::router::Endpoint`: request in, boxed future of `Result<Response>`
+out. It wraps the routes registered **after** the call; routes added before
+stay unwrapped. The built-in layers are tower services, not `Endpoint`s, so
+they go in a `ServiceBuilder`, not here.
+
+This one checks a JWT on the private routes only:
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use toxi::prelude::*;
+use toxi::auth::{Claims, JwtManager};
+use toxi::middleware::tower::Layer;
+use toxi::router::Endpoint;
+use toxi_testing::{TestRequest, TestServer};
+
+type BoxFut = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+struct RequireJwt<E> {
+    inner: E,
+    jwt: Arc<JwtManager>,
+}
+
+impl<E: Endpoint> Endpoint for RequireJwt<E> {
+    fn call(&self, mut req: Request) -> BoxFut {
+        let verified = req
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(|token| self.jwt.verify(token));
+
+        match verified {
+            Some(Ok(claims)) => {
+                req.extensions_mut().insert(claims);
+                self.inner.call(req)
+            }
+            _ => Box::pin(async { Err(Error::Unauthorized("sign in first".into())) }),
+        }
+    }
+}
+
+struct RequireJwtLayer(Arc<JwtManager>);
+
+impl<E> Layer<E> for RequireJwtLayer {
+    type Service = RequireJwt<E>;
+    fn layer(&self, inner: E) -> Self::Service {
+        RequireJwt { inner, jwt: self.0.clone() }
+    }
+}
+
+async fn home(_req: Request) -> Result<Response> {
+    Ok(Response::text("public"))
+}
+
+async fn account(req: Request) -> Result<Response> {
+    let claims = req.extensions().get::<Claims>().expect("set by RequireJwt");
+    Ok(Response::text(format!("user {}", claims.sub)))
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let jwt = Arc::new(JwtManager::new("a-long-random-signing-secret".into()));
+
+let mut router = Router::new();
+router.get("/", home); // before the layer: open
+
+let mut router = router.layer(RequireJwtLayer(jwt.clone()));
+router.get("/account", account); // after: guarded
+
+let mut server = TestServer::new(router);
+assert!(server.call(TestRequest::get("/").build_toxi()).await.is_ok());
+
+let err = server.call(TestRequest::get("/account").build_toxi()).await.err().unwrap();
+assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+
+let token = jwt.generate_token(&Claims::new("7".into(), 3600)).unwrap();
+let ok = server
+    .call(TestRequest::get("/account").header("authorization", format!("Bearer {token}")).build_toxi())
+    .await;
+assert!(ok.is_ok());
+# }
+```
+
+### Around everything: a tower `Service`
+
+A layer for `ServiceBuilder` returns a `tower::Service<Request>` with
+`Response = Response` and `Error = toxi::Error`, and it must be `Clone`.
+
+A handler's `Err` passes back up through the layers as an `Err`, and the
+server turns it into a response only at the very end. The built-in layers
+that add headers (`RequestIdLayer`, `SecurityHeadersLayer`) only touch
+`Ok` responses, so error pages go out without them. This small layer turns
+errors into responses early, so the layers above it see a normal response:
+
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use toxi::prelude::*;
+use toxi::middleware::tower::{Layer, Service};
+use toxi::middleware::SecurityHeadersLayer;
+use toxi_testing::{TestRequest, TestServer};
+
+#[derive(Clone)]
+struct CatchErrors<S>(S);
+
+impl<S> Service<Request> for CatchErrors<S>
+where
+    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: Request) -> Self::Future {
+        let fut = self.0.call(req);
+        Box::pin(async move { Ok(fut.await.unwrap_or_else(Response::from)) })
+    }
+}
+
+#[derive(Clone)]
+struct CatchErrorsLayer;
+
+impl<S> Layer<S> for CatchErrorsLayer {
+    type Service = CatchErrors<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        CatchErrors(inner)
+    }
+}
+
+async fn missing(_req: Request) -> Result<Response> {
+    Err(Error::NotFound("no such page".into()))
+}
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut router = Router::new();
+router.get("/gone", missing);
+
+let service = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(SecurityHeadersLayer::with_defaults())
+    .layer(CatchErrorsLayer)
+    .service(router);
+
+let res = TestServer::new(service)
+    .call(TestRequest::get("/gone").build_toxi())
+    .await
+    .unwrap();
+assert_eq!(res.status(), StatusCode::NOT_FOUND);
+assert!(res.headers().contains_key("x-request-id"));
+assert!(res.headers().contains_key("content-security-policy"));
+# }
+```
+
+`Response::from(error)` renders the same body the server would.
+
+## CORS
+
+CORS is configured on the server with `Server::with_cors(CorsConfig)`, not
+with a layer. The server adds the headers to every response, including the
+ones it renders from a handler's `Err`, and the router answers an `OPTIONS`
+request that has no handler of its own with `204 No Content`, so preflights
+work without a route.
+
+```rust,no_run
+use toxi::prelude::*;
+# async fn hello(_req: Request) -> Result<Response> { Ok(Response::text("hi")) }
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut router = Router::new();
+    router.get("/", hello);
+
+    let cors = CorsConfig {
+        allowed_origins: vec!["https://app.example.com".to_string()],
+        allowed_methods: vec!["GET".to_string(), "POST".to_string()],
+        allowed_headers: vec!["content-type".to_string(), "authorization".to_string()],
+        allow_credentials: true,
+        max_age: 3600,
+    };
+
+    Server::new(router).with_cors(cors).listen("127.0.0.1:3000").await
 }
 ```
 
-`toxi::middleware::CorsLayer` and `CompressionLayer` (the latter behind
-`tower-http-full`) are tower-http's layers for plain `http` services; they do
-not wrap a Toxi `Router`. Use `Server::with_cors` and `CompressLayer`.
+| Constructor | Origins | Methods | Headers | Credentials |
+|---|---|---|---|---|
+| `CorsConfig::permissive()` (= `default()`) | `*` | GET, POST, PUT, DELETE, OPTIONS, PATCH | `*` | no |
+| `CorsConfig::restrictive()` | none | GET, POST | `Content-Type` | no |
 
-## Performance Considerations
+Builder methods `allow_origin`, `allow_method`, `allow_header`,
+`credentials()` and `max_age(secs)` add to a config:
 
-1. **Order Matters**: Put fast-executing middleware first
-2. **Avoid Heavy Computation**: Don't perform heavy operations in middleware
-3. **Use Efficient Data Structures**: Use appropriate data structures for rate limiting, etc.
-4. **Early Exit**: Return early when possible to avoid unnecessary processing
+```rust
+use toxi::prelude::*;
 
-## Security Considerations
+let cors = CorsConfig::restrictive()
+    .allow_origin("https://app.example.com")
+    .allow_header("authorization")
+    .credentials();
+assert_eq!(cors.allowed_origins, ["https://app.example.com"]);
+```
 
-1. **Input Validation**: Validate inputs in middleware
-2. **Rate Limiting**: Protect against abuse
-3. **Authentication**: Verify credentials before processing
-4. **Logging**: Log appropriately without exposing sensitive data
+The server sends the **first** entry of `allowed_origins` as
+`access-control-allow-origin` on every response; it does not compare it
+with the request's `Origin`. So list exactly one origin (or `*`), and note
+that `allow_origin` on top of `permissive()` keeps sending `*`. With no
+origin at all, as in `restrictive()` left alone, no
+`access-control-allow-origin` is sent and browsers refuse cross-origin
+calls.
 
-## Summary
+## Gotchas
 
-Middleware in Toxi is a powerful way to handle cross-cutting concerns:
-
-- Middleware is a `tower::Layer`, stacked with `ServiceBuilder` around the router
-- `Router::layer` takes a layer whose service implements `Endpoint`, for one router's routes
-- Modify requests before and responses after the handler
-- Handle authentication, logging, CORS (`Server::with_cors`), rate limiting, etc.
-- Compose layers; the first one added is the outermost
-- Consider cost and security implications
+- tower-http's `CorsLayer` and `CompressionLayer`, re-exported from
+  `toxi::middleware`, change the response body type. They work on plain
+  `http` services and wrap neither a `Router` nor a `ServiceBuilder` stack
+  around one. Use `Server::with_cors` and `CompressLayer`.
+- The built-in layers are tower services, not `Endpoint`s, so
+  `Router::layer` does not accept them. `Router::layer` also wraps only
+  routes registered after the call.
+- Handler errors skip header-adding layers on the way out; only CORS
+  reaches them unless you convert errors to responses inside the stack, as
+  in `CatchErrors` above.
+- `AuthLayer` around the whole router also refuses `OPTIONS` preflights
+  that carry no token. With browser clients, guard the private routes with a
+  router layer instead.
+- `CacheLayer` above an auth or CSRF layer would serve cached responses
+  without running them. Keep it below.
+- `MetricsLayer` and `RateLimiter` key on what you give them: raw paths for
+  metrics, your identifier and route name for the limiter. Unbounded keys
+  make unbounded entries (metrics stop at 1024 paths).
+- `LoggerLayer` is silent until a `log` logger is installed.
