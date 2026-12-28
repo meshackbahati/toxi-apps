@@ -17,8 +17,10 @@ function or a small service pays nothing for the client existing.
 
 ## Making a request
 
-```rust,ignore
+```rust,no_run
 use toxi_core::client::Client;
+# #[derive(serde::Deserialize)] struct User { id: u64 }
+# async fn demo(token: String) -> toxi_core::Result<()> {
 
 let client = Client::new()?;
 
@@ -30,6 +32,7 @@ let user: User = client
     .error_for_status()?
     .json()
     .await?;
+# Ok(()) }
 ```
 
 `get`, `head`, `post`, `put`, `patch`, `delete` and `request` all return a
@@ -46,19 +49,24 @@ client per request throws the pool away every time.
 
 ## Deadlines are on by default
 
-`Client::new()` has a default timeout. A request is never left running
+`Client::new()` has a thirty second timeout and a five second connect
+timeout. A request is never left running
 forever because nobody set one, which is the usual way a thread pool fills
 up at three in the morning.
 
 Override per client or per request:
 
-```rust,ignore
+```rust,no_run
+# use std::time::Duration;
+# use toxi_core::client::Client;
+# async fn demo(url: &str) -> toxi_core::Result<()> {
 let client = Client::builder()
     .timeout(Duration::from_secs(5))
     .connect_timeout(Duration::from_secs(2))
     .build()?;
 
 let slow = client.get(url).timeout(Duration::from_secs(60)).send().await?;
+# Ok(()) }
 ```
 
 `no_default_timeout` on the builder and `no_timeout` on a request remove it
@@ -78,7 +86,11 @@ turns that off.
 Off unless asked, because a retry of a non-idempotent request is a second
 side effect:
 
-```rust,ignore
+```rust
+# use std::time::Duration;
+# use toxi_core::client::{Client, RetryPolicy};
+# use toxi_core::StatusCode;
+# fn main() -> toxi_core::Result<()> {
 let client = Client::builder()
     .retry(
         RetryPolicy::new()
@@ -89,6 +101,7 @@ let client = Client::builder()
             .budget(0.1),
     )
     .build()?;
+# Ok(()) }
 ```
 
 `budget` caps retries as a fraction of total requests, so a struggling
@@ -98,9 +111,13 @@ both are opt-in for the reason above.
 
 ## Circuit breaker
 
-```rust,ignore
+```rust
+# use std::sync::Arc;
+# use toxi_core::client::{CircuitBreaker, Client};
+# fn main() -> toxi_core::Result<()> {
 let breaker = Arc::new(CircuitBreaker::with_defaults());
 let client = Client::builder().circuit_breaker(breaker.clone()).build()?;
+# Ok(()) }
 ```
 
 State is per host, so one failing dependency does not trip calls to the
@@ -112,9 +129,15 @@ was turned away without a call being made.
 HTTPS works out of the box against the public roots. For a private CA or
 client certificates, hand it a `ClientTls`:
 
-```rust,ignore
-let client = Client::builder().tls(ClientTls::from_pem(ca_pem)?).build()?;
+```rust,no_run
+# use toxi_core::client::{Client, ClientTls};
+# fn main() -> toxi_core::Result<()> {
+let tls = ClientTls::new().private_roots_only().root_ca_pem("ca.pem")?;
+let client = Client::builder().tls(tls).build()?;
+# Ok(()) }
 ```
+
+`client_auth_pem(cert, key)` on `ClientTls` adds a client certificate.
 
 `no_tls` is there for a client that should only ever speak cleartext.
 `http2_prior_knowledge` skips negotiation for an h2c peer you already know.
@@ -124,8 +147,12 @@ let client = Client::builder().tls(ClientTls::from_pem(ca_pem)?).build()?;
 The client and the server share one `Body` type, which is what makes this
 cheap:
 
-```rust,ignore
+```rust,no_run
+# use toxi_core::client::Client;
+# use toxi_core::{Request, Response, Result};
 async fn proxy(req: Request) -> Result<Response> {
+#   let client = Client::new()?;
+#   let target = String::from("http://upstream.internal/");
     let upstream = client
         .request(req.method().clone(), &target)
         .headers(req.headers())
