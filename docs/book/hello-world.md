@@ -6,7 +6,7 @@ Let's start with the classic "Hello, World!" example to get familiar with Toxi's
 
 Here's the most basic Toxi application:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 async fn hello(_req: Request) -> Result<Response> {
@@ -15,30 +15,33 @@ async fn hello(_req: Request) -> Result<Response> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     app.router_mut().get("/", hello);
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
 Let's break this down:
 
-1. `use toxi::prelude::*;` - Imports all the essential types and functions
-2. `async fn hello(...)` - Defines a handler function that takes a request and returns a response
-3. `_req: Request` - The incoming request (we use `_` since we don't use it)
-4. `Ok(Response::text(...))` - Creates a text response
-5. `Result<Response>` - The handler returns a Result with either a Response or an Error
-6. `Application::new(())` - Creates a new application instance
-7. `app.router_mut().get("/", hello)` - Registers the hello function to handle GET requests to "/"
-8. `.run().await` - Starts the server on the configured address
+1. `use toxi::prelude::*;`: Imports all the essential types and functions
+2. `async fn hello(...)`: Defines a handler function that takes a request and returns a response
+3. `_req: Request`: The incoming request (we use `_` since we don't use it)
+4. `Ok(Response::text(...))`: Creates a text response
+5. `Result<Response>`: The handler returns a Result with either a Response or an Error
+6. `Application::new(Config::load().unwrap_or_default())`: Creates a new application instance from `toxi.toml` and the environment, or the defaults (`127.0.0.1:3000`) when there is neither
+7. `app.router_mut().get("/", hello)`: Registers the hello function to handle GET requests to "/"
+8. `.run().await`: Starts the server on the configured host and port
 
 ## Different Response Types
 
 Let's explore different ways to respond:
 
 ### JSON Response
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+use toxi::json_response;
+
 async fn api_hello(_req: Request) -> Result<Response> {
     Ok(json_response!({
         "message": "Hello, World!",
@@ -48,7 +51,8 @@ async fn api_hello(_req: Request) -> Result<Response> {
 ```
 
 ### HTML Response
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 async fn html_hello(_req: Request) -> Result<Response> {
     Ok(Response::html(r#"
         <!DOCTYPE html>
@@ -64,7 +68,7 @@ async fn html_hello(_req: Request) -> Result<Response> {
 ```
 
 ### Different Routes
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 async fn home(_req: Request) -> Result<Response> {
@@ -81,14 +85,14 @@ async fn contact(_req: Request) -> Result<Response> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     
     app.router_mut().get("/", home);
     app.router_mut().get("/about", about);
     app.router_mut().get("/contact", contact);
     
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
@@ -96,8 +100,9 @@ async fn main() -> Result<()> {
 
 Toxi supports path parameters that you can extract:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
+use toxi::json_response;
 
 async fn greet(Path(name): Path<String>) -> Result<Response> {
     Ok(Response::text(format!("Hello, {}!", name)))
@@ -113,7 +118,7 @@ async fn user_details(Path(user_id): Path<u32>) -> Result<Response> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     
     // Path parameter: /greet/Alice will extract "Alice"
     app.router_mut().get("/greet/:name", greet);
@@ -121,8 +126,8 @@ async fn main() -> Result<()> {
     // Numeric parameter: /users/123 will extract 123
     app.router_mut().get("/users/:user_id", user_details);
     
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
@@ -130,7 +135,7 @@ async fn main() -> Result<()> {
 
 You can also extract query parameters:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 use serde::Deserialize;
 
@@ -155,11 +160,11 @@ async fn personalized_greeting(Query(params): Query<GreetingParams>) -> Result<R
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     app.router_mut().get("/greet", personalized_greeting);
     
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 
 // This handles URLs like:
@@ -171,8 +176,9 @@ async fn main() -> Result<()> {
 
 For POST requests, you can extract JSON data:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
+use toxi::json_response;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -195,11 +201,11 @@ async fn create_user(Json(payload): Json<CreateUser>) -> Result<Response> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     app.router_mut().post("/users", create_user);
     
-    app.run().await;
-    // Alternative: Router::new() → router.post(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.post(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
@@ -207,11 +213,12 @@ async fn main() -> Result<()> {
 
 Let's add some error handling:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
-async fn maybe_error(query: Query<serde_json::Value>) -> Result<Response> {
-    let should_error = query.0.get("error").and_then(|v| v.as_bool()).unwrap_or(false);
+async fn maybe_error(query: Query<std::collections::HashMap<String, String>>) -> Result<Response> {
+    // query values arrive as strings
+    let should_error = query.0.get("error").map(|v| v == "true").unwrap_or(false);
     
     if should_error {
         return Err(Error::BadRequest("Something went wrong".to_string()));
@@ -221,18 +228,18 @@ async fn maybe_error(query: Query<serde_json::Value>) -> Result<Response> {
 }
 
 async fn not_found_handler(_req: Request) -> Result<Response> {
-    Err(Error::NotFound)
+    Err(Error::NotFound("Nothing here".to_string()))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     
     app.router_mut().get("/maybe-error", maybe_error);
     app.router_mut().get("/not-found", not_found_handler);
     
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
@@ -240,14 +247,16 @@ async fn main() -> Result<()> {
 
 Here's a more complete example combining multiple features:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
+use toxi::json_response;
 use serde::{Serialize, Deserialize};
 
+// not queried below, it shows the shape a model takes
 #[derive(Model, sqlx::FromRow, Serialize, Deserialize)]
 #[model(table = "users")]
 pub struct User {
-    id: i32,
+    id: i64,
     name: String,
 }
 
@@ -278,7 +287,7 @@ async fn api_hello(_req: Request) -> Result<Response> {
     Ok(json_response!({
         "message": "Hello from API",
         "framework": "Toxi",
-        "version": "3.0"
+        "version": "4.0"
     }))
 }
 
@@ -305,15 +314,15 @@ async fn greet_user(Path(name): Path<String>) -> Result<Response> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
+    let mut app = Application::new(Config::load().unwrap_or_default());
     
     app.router_mut().get("/", home);
     app.router_mut().get("/api/hello", api_hello);
     app.router_mut().get("/users", get_users);
     app.router_mut().get("/greet/:name", greet_user);
     
-    app.run().await;
-    // Alternative: Router::new() → router.get(...) → Server::new(router).listen(addr)
+    app.run().await
+    // Alternative: Router::new(), router.get(...), Server::new(router).listen("127.0.0.1:3000")
 }
 ```
 
@@ -330,7 +339,11 @@ To run any of these examples:
    serde = { version = "1.0", features = ["derive"] }
    serde_json = "1.0"
    chrono = { version = "0.4", features = ["serde"] }
+   sqlx = { version = "0.8", default-features = false }
    ```
+
+   `sqlx` is there for the model in the last example: its `FromRow` derive
+   only resolves when sqlx is your own dependency.
 3. Replace the contents of `src/main.rs` with your example
 4. Run with `cargo run`
 5. Visit `http://127.0.0.1:3000` in your browser
