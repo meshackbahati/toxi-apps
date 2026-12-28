@@ -44,3 +44,6 @@ dist/
 
 # Release
 publish.sh
+
+# mdBook output
+docs/book/book/
