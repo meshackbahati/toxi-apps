@@ -5,8 +5,8 @@ Toxi 2.3 is a major release focusing on production readiness and framework stabi
 ## 1. Handler Trait - Expanded Extractor Support
 Handlers now support up to 12 extractors total (previously limited to 3). No changes are required to existing handlers, but you can now remove combined extractor workarounds.
 
-```rust
-// Now possible in 2.3
+```rust,ignore
+// 2.3 signature, body omitted; Auth and HeaderMap(..) were 2.x extractors.
 async fn complex_handler(
     State(state): State<AppState>,
     Auth(user): Auth,
@@ -20,7 +20,8 @@ async fn complex_handler(
 ## 2. Router Layering
 The `Router` now has a `.layer()` method to apply global middleware. This replaces manual per-route middleware application for common layers.
 
-```rust
+```rust,ignore
+// 2.3 API. In 4.x layer() consumes the Router and LoggerLayer is a unit struct.
 let mut app = Router::new();
 app.layer(CorsLayer::permissive());
 app.layer(LoggerLayer::new());
@@ -30,12 +31,14 @@ app.layer(LoggerLayer::new());
 The `WebSocketUpgrade::on_upgrade` method now passes request extensions to the callback. This allows preserving authentication state after the upgrade.
 
 **Before:**
-```rust
+```rust,ignore
+// 2.2 API.
 ws.on_upgrade(|socket| async move { ... })
 ```
 
 **After:**
-```rust
+```rust,ignore
+// 2.3 API.
 ws.on_upgrade(|socket, extensions| async move {
     let user = extensions.get::<AuthenticatedUser>();
     // ...
@@ -45,7 +48,8 @@ ws.on_upgrade(|socket, extensions| async move {
 ## 4. DbPool Accessors
 `DbPool` now exposes the underlying `sqlx` pool through `.pool()`, `.inner()`, and `.as_sqlx_pool()` methods. Use these to execute raw SQL queries that require `sqlx` specific features.
 
-```rust
+```rust,ignore
+// query_as! checks its SQL against a live database at build time.
 let pool = db.pool();
 let users = sqlx::query_as!(User, "SELECT * FROM users WHERE ...")
     .fetch_all(pool)
