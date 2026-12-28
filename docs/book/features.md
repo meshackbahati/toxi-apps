@@ -4,11 +4,10 @@ This chapter collects the features of the Toxi framework into a single overview.
 
 ## Core Features
 
-### 1. High-Performance Web Server
-- Built on top of Hyper and Tokio for async/await support
-- Supports HTTP/1.1 and HTTP/2, and HTTP/3 behind the `http3` feature
-- Zero-copy transfers for optimal performance
-- Concurrent request handling with async runtime
+### 1. Web Server
+- Async on Tokio. HTTP/1.1 is Toxi's own codec, HTTP/2 is served by hyper
+- HTTP/3 behind the `http3` feature
+- Streaming request and response bodies
 
 ```rust,no_run
 use toxi::prelude::*;
@@ -588,11 +587,10 @@ prelude with the `plugin` feature; `PluginHook` and `HookResult` come from the
 
 Toxi is a comprehensive web framework that combines:
 
-- **Performance**: Built on async/await with Hyper and Tokio
+- **Async throughout**: handlers, the ORM, jobs and real-time all run on Tokio
 - **Safety**: Type-safe request handling with compile-time validation
 - **Flexibility**: Extensible architecture with middleware and plugins
 - **Security**: Built-in security features and best practices
 - **Productivity**: Rich ecosystem with ORM, authentication, etc.
-- **Scalability**: Designed for high-concurrency applications
 
-The framework provides everything needed to build modern web applications, from basic routing to enterprise-level features like authentication, real-time communication, and background jobs.
+The framework provides everything needed to build modern web applications, from basic routing to authentication, real-time communication, and background jobs.

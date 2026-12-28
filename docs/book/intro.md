@@ -60,7 +60,7 @@ This is **not** a framework that makes decisions for you. It's a framework that 
 | Conventions | Must follow the conventions |
 | Full control | Must understand the underlying libraries |
 | Type safety | More upfront type definitions |
-| No runtime overhead | More compile-time complexity |
+| Handlers checked at compile time | More compile-time complexity |
 
 ## How to Use This Guide
 

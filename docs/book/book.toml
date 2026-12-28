@@ -2,8 +2,8 @@
 authors = ["Meshack Bahati Ouma"]
 language = "en"
 src = "."
-title = "Toxi Documentation - Professional Rust Web Framework"
-description = "Comprehensive documentation for Toxi, a high-performance, batteries-included web framework for Rust. Learn about routing, ORM, OpenAPI, real-time features, and more."
+title = "Toxi Documentation"
+description = "Documentation for Toxi, a batteries-included web framework for Rust: routing, the ORM, auth, templates, jobs, real-time and more."
 
 [build]
 build-dir = "book"
@@ -12,7 +12,6 @@ build-dir = "book"
 default-theme = "light"
 git-repository-url = "https://github.com/meshackbahati/toxi-apps"
 edit-url-template = "https://github.com/meshackbahati/toxi-apps/edit/main/docs/book/{path}"
-site-url = "https://rust-toxi.dev/docs/book/"
 additional-css = ["custom.css"]
 additional-js = ["branding.js"]
 
