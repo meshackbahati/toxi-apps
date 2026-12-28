@@ -1,6 +1,6 @@
 # Middleware
 
-Toxi provides a powerful middleware system built on top of the `tower` ecosystem, allowing you to intercept and modify requests and responses.
+Toxi provides a middleware system built on top of the `tower` ecosystem, allowing you to intercept and modify requests and responses.
 
 ## Overview
 
@@ -17,12 +17,18 @@ Middleware in Toxi allows you to:
 
 ## Installation
 
-Middleware components are included with the core framework:
+Middleware components are included with the core framework, as
+`toxi::middleware`:
 
 ```toml
 [dependencies]
 toxi = "4.0"
 ```
+
+`toxi-middleware` has two features, both on by default in the crate:
+`db-rate-limit` (`RateLimiter::with_db`) and `tower-http-full` (every
+tower-http layer, plus the `CompressionLayer` re-export). Through the `toxi`
+facade, `tower-http-full` is its own feature and is part of `full`.
 
 ## Middleware Layers
 
@@ -31,39 +37,46 @@ toxi = "4.0"
 Toxi supports two levels of middleware:
 
 **Router-Level Middleware** (applied via `router.layer()`):
-- Custom middleware that doesn't change response body types
-- Middleware that works with `Request` and `Response` directly
-- Examples: LoggerLayer, custom auth middleware
+- A `tower::Layer<EndpointService>` whose service implements Toxi's
+  `Endpoint` trait (request in, `Result<Response>` out)
+- Applies to the routes registered after it
+- Examples: custom auth checks for one router
 
 **Service-Level Middleware** (applied via `ServiceBuilder`):
-- All middleware including body-type-changing layers like CORS and Compression
+- Any `tower::Service` over Toxi's `Request` and `Response`, with
+  `toxi::Error` as the error type
 - Applied to the entire service chain, not just the router
-- **Recommended approach** for most use cases
+- **Recommended approach** for most use cases, and where every built-in
+  layer goes
 
-> **Important**: Body-type-changing middleware like `CorsLayer` and `CompressionLayer` must be applied at the service level using `ServiceBuilder`, not directly on the router with `.layer()`. These middleware change the HTTP response body type, which is incompatible with the router's `Endpoint` trait.
+> **Important**: tower-http's `CorsLayer` and `CompressionLayer` (re-exported from `toxi::middleware`) change the response body type, so they work on plain `http` services but cannot wrap a Toxi `Router` at either level. Use `Server::with_cors` for CORS and `CompressLayer` for compression.
 
 ### Using ServiceBuilder (Recommended)
 
 The recommended way to add middleware is using `ServiceBuilder`:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi_middleware::{ServiceBuilder, LoggerLayer, CorsLayer, CompressionLayer};
+use toxi::middleware::{CompressLayer, LoggerLayer, ServiceBuilder};
+
+async fn handler(_req: Request) -> Result<Response> {
+    Ok(Response::text("hello"))
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut router = Router::new();
     router.get("/", handler);
-    
+
     // Compose middleware using ServiceBuilder
     let service = ServiceBuilder::new()
-        .layer(LoggerLayer)              // Log requests/responses
-        .layer(CorsLayer::permissive())  // Allow cross-origin requests
-        .layer(CompressionLayer::new())  // Compress responses
+        .layer(LoggerLayer)             // Log requests/responses
+        .layer(CompressLayer::new())    // Compress responses
         .service(router);
-    
+
     Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
+        .with_cors(CorsConfig::permissive()) // Allow cross-origin requests
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -72,188 +85,254 @@ async fn main() -> Result<()> {
 
 ### LoggerLayer
 
-Logs incoming requests and outgoing responses:
+Logs one line per request:
 
 ```rust
-use toxi_middleware::LoggerLayer;
+use toxi::prelude::*;
+use toxi::middleware::LoggerLayer;
 
+let router = Router::new();
 let service = ServiceBuilder::new()
     .layer(LoggerLayer)
     .service(router);
 ```
 
-The logger includes:
+The line goes through the `log` crate at `Info` level (install a logger such
+as `env_logger` to see it) and includes:
 - Request method and path
-- Response status code
+- Response status code, or the error and its status
 - Response time
-- Request size
-- Response size
+- The request id, when `RequestIdLayer` sits above it
 
-### CorsLayer
-
-Handles Cross-Origin Resource Sharing:
-
-```rust
-use toxi_middleware::{CorsLayer, Any};
-
-// Permissive CORS (allows all origins, methods, and headers)
-let cors_layer = CorsLayer::permissive();
-
-// Custom CORS configuration
-use tower_http::cors::{AllowOrigin, AllowMethods, AllowHeaders};
-
-let cors_layer = CorsLayer::new()
-    .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-        origin.as_bytes().starts_with(b"http://localhost:")
-    }))
-    .allow_methods(AllowMethods::any())
-    .allow_headers(AllowHeaders::any());
-
-let service = ServiceBuilder::new()
-    .layer(cors_layer)
-    .service(router);
+```text
+GET /users 200 (4ms) rid=0cced0f1-cb46-4746-97e8-59aa5e4c952f
 ```
 
-### Framework-Level CORS (Recommended)
+### CORS
 
-Toxi provides a built-in CORS implementation that doesn't require tower-http. This is simpler to use and integrates directly with the Router:
+CORS is a server setting. `Server::with_cors` takes a `CorsConfig` and adds
+the headers to every response, errors and `OPTIONS` preflights included:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let router = Router::new()
+    let mut router = Router::new();
+    router.get("/", || async { Response::text("hi") });
+
+    Server::new(router)
         .with_cors(CorsConfig {
             allowed_origins: vec!["http://localhost:3000".to_string()],
             allowed_methods: vec!["GET".to_string(), "POST".to_string(), "PUT".to_string(), "DELETE".to_string()],
             allowed_headers: vec!["Content-Type".to_string(), "Authorization".to_string()],
             allow_credentials: true,
             max_age: 3600,
-        });
-    
-    Server::new(router)
-        .listen("127.0.0.1:3000".parse().unwrap())
+        })
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
 
-For development, you can use the permissive config:
+For development, you can use the permissive config (any origin, method and
+header, no credentials):
 
 ```rust
-let router = Router::new()
-    .with_cors(CorsConfig::permissive());
+use toxi::prelude::*;
+
+let cors = CorsConfig::permissive();
+assert_eq!(cors.allowed_origins, vec!["*".to_string()]);
 ```
 
 For a restrictive default that you customize:
 
 ```rust
-let router = Router::new()
-    .with_cors(CorsConfig::restrictive()
-        .allowed_origins(vec!["https://myapp.com".to_string()])
-        .allowed_methods(vec!["GET".to_string(), "POST".to_string()]));
+use toxi::prelude::*;
+
+// no origins, GET and POST, Content-Type only, then add what you need
+let cors = CorsConfig::restrictive()
+    .allow_origin("https://myapp.com")
+    .allow_method("PUT")
+    .allow_header("Authorization")
+    .credentials()
+    .max_age(600);
+assert!(cors.allow_credentials);
 ```
 
-> **Note**: Framework-level CORS adds headers to successful responses and OPTIONS preflight requests. For CORS headers on error responses as well, use `CorsLayer` with `ServiceBuilder` instead.
+`toxi::middleware::CorsLayer` is tower-http's layer. It is there for plain
+`http` services; it does not wrap a Toxi `Router`.
 
-### CompressionLayer
+### CompressLayer
 
-Adds response compression:
+Adds gzip or deflate response compression, whichever the client lists first
+in `accept-encoding`:
 
 ```rust
-use toxi_middleware::CompressionLayer;
+use toxi::prelude::*;
+use toxi::middleware::CompressLayer;
 
+let router = Router::new();
 let service = ServiceBuilder::new()
-    .layer(CompressionLayer::new())
+    .layer(CompressLayer::new().level(4).min_size(1024)) // the defaults
     .service(router);
 ```
+
+Bodies under `min_size`, already encoded responses, and content types that
+do not compress well (images, archives) are sent as they are.
 
 ### SecurityHeadersLayer
 
 Adds security headers to responses:
 
 ```rust
-use toxi_middleware::{SecurityHeadersLayer, SecurityHeadersConfig, FrameOptions};
+use toxi::prelude::*;
+use toxi::middleware::{FrameOptions, SecurityHeadersConfig, SecurityHeadersLayer};
 
-let security_config = SecurityHeadersConfig::new()
-    .with_frame_options(FrameOptions::Deny)
-    .with_content_security_policy("default-src 'self'")
-    .with_xss_protection("1; mode=block");
+let security_config = SecurityHeadersConfig {
+    csp: Some("default-src 'self'".to_string()),
+    frame_options: FrameOptions::Deny,
+    xss_protection: true,
+    ..SecurityHeadersConfig::default()
+};
 
+let router = Router::new();
 let service = ServiceBuilder::new()
     .layer(SecurityHeadersLayer::new(security_config))
     .service(router);
 ```
 
+`SecurityHeadersLayer::with_defaults()` sends a `default-src 'self'` CSP, a
+one year HSTS with `includeSubDomains`, `x-frame-options: SAMEORIGIN`,
+`nosniff`, `x-xss-protection` and a `strict-origin-when-cross-origin`
+referrer policy.
+
 ### RequestIdLayer
 
-Adds unique request IDs for tracing:
+Adds unique request IDs for tracing. An incoming `x-request-id` is kept when
+it is sane, otherwise a UUID is generated; either way it is echoed on the
+response and readable in handlers as `RequestId`:
 
 ```rust
-use toxi_middleware::RequestIdLayer;
+use toxi::prelude::*;
+use toxi::middleware::RequestIdLayer;
 
+let router = Router::new();
 let service = ServiceBuilder::new()
-    .layer(RequestIdLayer)
+    .layer(RequestIdLayer::new())
+    .service(router);
+```
+
+### CsrfLayer
+
+Requires the same token in the `x-csrf-token` header and the `csrf_token`
+cookie on `POST`, `PUT`, `PATCH` and `DELETE`, and sets the cookie when it is
+missing:
+
+```rust
+use toxi::prelude::*;
+use toxi::middleware::{CsrfConfig, CsrfLayer};
+
+let router = Router::new();
+let service = ServiceBuilder::new()
+    .layer(CsrfLayer::new(CsrfConfig {
+        exempt_paths: vec!["/webhooks/".to_string()],
+        ..CsrfConfig::default()
+    }))
     .service(router);
 ```
 
 ### RateLimiter
 
-Implements request rate limiting:
+Implements request rate limiting. It is a sliding-window object you call from
+a handler, not a layer:
 
 ```rust
-use toxi_middleware::{RateLimiter, RateLimitConfig};
+use std::sync::LazyLock;
+use toxi::prelude::*;
+use toxi::middleware::{RateLimitConfig, RateLimiter};
 
-let rate_limit_config = RateLimitConfig::new()
-    .with_requests_per_minute(100)
-    .with_burst_size(10);
+static LIMITER: LazyLock<RateLimiter> = LazyLock::new(|| {
+    RateLimiter::new(RateLimitConfig {
+        requests_per_minute: 100,
+        requests_per_hour: Some(2000),
+    })
+});
 
-let service = ServiceBuilder::new()
-    .layer(RateLimiter::new(rate_limit_config))
-    .service(router);
+async fn create_order(req: Request) -> Result<Response> {
+    let caller = req
+        .headers()
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("anonymous");
+
+    // a route name, not the URL path
+    if !LIMITER.check(caller, "create_order").await {
+        return Err(Error::RateLimited("slow down".to_string()));
+    }
+    Ok(Response::text("created"))
+}
 ```
+
+`RateLimitConfig::default()` is 60 a minute and 1000 an hour.
+`get_remaining(identifier, endpoint)` looks without counting.
 
 ### TimeoutMiddleware
 
-Adds request timeout:
+Puts a deadline on a future, such as a slow upstream call inside a handler:
 
 ```rust
-use toxi_middleware::{TimeoutMiddleware, TimeoutError};
 use std::time::Duration;
+use toxi::prelude::*;
+use toxi::middleware::{TimeoutError, TimeoutMiddleware};
 
-let timeout_service = TimeoutMiddleware::new(Duration::from_secs(30));
+async fn report(_req: Request) -> Result<Response> {
+    let deadline = TimeoutMiddleware::new(Duration::from_secs(30));
 
-let service = ServiceBuilder::new()
-    .layer(timeout_service)
-    .service(router);
+    match deadline.wrap(build_report()).await {
+        Ok(body) => Ok(Response::text(body)),
+        Err(TimeoutError::Elapsed) => Err(Error::ServiceUnavailable("report took too long".to_string())),
+    }
+}
+
+async fn build_report() -> String {
+    "done".to_string()
+}
 ```
+
+The server itself has connection-level limits too: `with_head_timeout`,
+`with_body_idle_timeout` and `with_body_limit` on `Server`.
 
 ## Ordering of Middleware
 
 The order of middleware matters as it affects the request/response flow:
 
 ```rust
+use toxi::prelude::*;
+use toxi::middleware::{CompressLayer, LoggerLayer, RequestIdLayer, SecurityHeadersLayer};
+
+let router = Router::new();
 let service = ServiceBuilder::new()
-    .layer(RequestIdLayer)      // 1. Add request ID first
-    .layer(LoggerLayer)         // 2. Log after request ID is set
-    .layer(CorsLayer::permissive()) // 3. Handle CORS
-    .layer(TimeoutMiddleware::new(Duration::from_secs(30))) // 4. Add timeout
-    .service(router);           // 5. Finally reach the router
+    .layer(RequestIdLayer::new())                // 1. Add request ID first
+    .layer(LoggerLayer)                          // 2. Log after request ID is set
+    .layer(SecurityHeadersLayer::with_defaults()) // 3. Headers on every answer, errors too
+    .layer(CompressLayer::new())                 // 4. Compress the handler's body
+    .service(router);                            // 5. Finally reach the router
 ```
 
-In the request flow, middleware executes in the order listed. In the response flow, middleware executes in reverse order.
+The first `.layer()` is the outermost. In the request flow, middleware executes in the order listed. In the response flow, middleware executes in reverse order.
 
 ## Custom Middleware
 
-You can create custom middleware by implementing the `Layer` and `Service` traits:
+You can create custom middleware by implementing the `Layer` and `Service`
+traits over Toxi's `Request` and `Response`:
 
-```rust
-use tower::{Layer, Service};
-use tower::util::BoxService;
-use tower::BoxError;
-use futures::future::BoxFuture;
+```rust,no_run
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
-use http::{Request, Response};
+use toxi::prelude::*;
+use toxi::HeaderValue;
+use toxi::middleware::tower::{Layer, Service};
 
 // Define your middleware service
 #[derive(Clone)]
@@ -261,38 +340,34 @@ pub struct CustomMiddleware<S> {
     inner: S,
 }
 
-impl<S, ReqBody, ResBody> Service<Request<ReqBody>> for CustomMiddleware<S>
+impl<S> Service<Request> for CustomMiddleware<S>
 where
-    S: Service<Request<ReqBody>, Response = Response<ResBody>> + Clone + Send + 'static,
+    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
     S::Future: Send + 'static,
-    S::Error: Into<BoxError> + Send,
-    ReqBody: Send + 'static,
-    ResBody: Send + 'static,
 {
-    type Response = S::Response;
-    type Error = BoxError;
-    type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
+    type Response = Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.inner.poll_ready(cx).map_err(Into::into)
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
+        self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut req: Request<ReqBody>) -> Self::Future {
+    fn call(&mut self, mut req: Request) -> Self::Future {
         // Pre-processing: modify request if needed
-        req.headers_mut().insert("x-custom-header", "custom-value".parse().unwrap());
+        req.headers_mut().insert("x-custom-header", HeaderValue::from_static("custom-value"));
 
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
 
         Box::pin(async move {
             // Call the next service in the chain
-            let response = inner.call(req).await.map_err(Into::into)?;
+            let mut response = inner.call(req).await?;
 
             // Post-processing: modify response if needed
-            let mut response_clone = response.map(|body| body);
-            response_clone.headers_mut().insert("x-powered-by", "Toxi".parse().unwrap());
+            response.headers_mut().insert("x-handled-by", HeaderValue::from_static("custom"));
 
-            Ok(response_clone)
+            Ok(response)
         })
     }
 }
@@ -310,91 +385,119 @@ impl<S> Layer<S> for CustomMiddlewareLayer {
 }
 
 // Usage
-let service = ServiceBuilder::new()
-    .layer(CustomMiddlewareLayer)
-    .service(router);
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut router = Router::new();
+    router.get("/", || async { Response::text("hi") });
+
+    let service = ServiceBuilder::new()
+        .layer(CustomMiddlewareLayer)
+        .service(router);
+
+    Server::new(service).listen("127.0.0.1:3000").await
+}
 ```
 
 ### Function-based Middleware
 
-For simpler cases, you can use function-based middleware:
+For simpler cases, tower's `map_request` and `map_response` take a closure
+and keep the request and response types:
 
 ```rust
-use tower::ServiceBuilder;
-use tower_http::trace::TraceLayer;
-use std::time::Instant;
+use toxi::prelude::*;
+use toxi::HeaderValue;
 
-// Using tower's trace layer for custom logging
+let router = Router::new();
 let service = ServiceBuilder::new()
-    .layer(TraceLayer::new_for_http())
+    .map_request(|mut req: Request| {
+        req.headers_mut().insert("x-seen", HeaderValue::from_static("1"));
+        req
+    })
+    .map_response(|mut res: Response| {
+        res.headers_mut().insert("x-handled-by", HeaderValue::from_static("toxi"));
+        res
+    })
     .service(router);
 ```
 
 ## Authentication Middleware
 
-While not built-in, you can implement authentication middleware:
+`toxi::auth::middleware::AuthLayer` (feature `auth`, on by default) checks
+`Authorization: Bearer <jwt>`, answers 401 when it is missing or invalid, and
+puts the verified `Claims` in the request extensions:
 
-```rust
-use tower::{Layer, Service};
-use futures::future::BoxFuture;
-use http::{Request, Response, StatusCode};
-use std::task::{Context, Poll};
+```rust,no_run
+use toxi::prelude::*;
+use toxi::auth::middleware::AuthLayer;
+use toxi::auth::Claims;
 
-pub struct AuthMiddleware<S> {
-    inner: S,
-    secret: String,
+async fn me(req: Request) -> Result<Response> {
+    let claims = req
+        .extensions()
+        .get::<Claims>()
+        .ok_or_else(|| Error::Unauthorized("not signed in".to_string()))?;
+    Ok(Response::text(claims.sub.clone()))
 }
 
-impl<S, ReqBody, ResBody> Service<Request<ReqBody>> for AuthMiddleware<S>
-where
-    S: Service<Request<ReqBody>, Response = Response<ResBody>> + Clone + Send + 'static,
-    S::Future: Send + 'static,
-    S::Error: Send,
-    ReqBody: Send + 'static,
-    ResBody: Send + 'static,
-{
-    type Response = S::Response;
-    type Error = S::Error;
-    type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut router = Router::new();
+    router.get("/me", me);
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+    let secret = std::env::var("JWT_SECRET").expect("JWT_SECRET is not set");
+    let service = ServiceBuilder::new()
+        .layer(AuthLayer::new(secret))
+        .service(router);
+
+    Server::new(service).listen("127.0.0.1:3000").await
+}
+```
+
+To write your own check, a service that returns early looks like this:
+
+```rust,no_run
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use toxi::prelude::*;
+use toxi::middleware::tower::Service;
+
+#[derive(Clone)]
+pub struct ApiTokenMiddleware<S> {
+    inner: S,
+    expected: String,
+}
+
+impl<S> Service<Request> for ApiTokenMiddleware<S>
+where
+    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut req: Request<ReqBody>) -> Self::Future {
-        // Check for authentication
-        if let Some(auth_header) = req.headers().get("authorization") {
-            if let Ok(auth_str) = auth_header.to_str() {
-                if auth_str.starts_with("Bearer ") {
-                    let token = &auth_str[7..];
-                    
-                    // Validate token (simplified example)
-                    if validate_token(token, &self.secret) {
-                        // Token is valid, continue with request
-                        let clone = self.inner.clone();
-                        let mut inner = std::mem::replace(&mut self.inner, clone);
-                        
-                        return Box::pin(inner.call(req));
-                    }
-                }
-            }
-        }
-        
-        // Authentication failed, return 401
-        Box::pin(async {
-            let response = Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .body(toxi_core::types::ResponseBody::empty())
-                .unwrap();
-            Ok(response)
-        })
-    }
-}
+    fn call(&mut self, req: Request) -> Self::Future {
+        let token = req
+            .headers()
+            .get("authorization")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "));
 
-fn validate_token(token: &str, secret: &str) -> bool {
-    // In a real implementation, you'd verify the JWT token
-    // This is just a placeholder
-    token == secret
+        // a static shared token; use AuthLayer for JWTs
+        if token == Some(self.expected.as_str()) {
+            let clone = self.inner.clone();
+            let mut inner = std::mem::replace(&mut self.inner, clone);
+            return Box::pin(async move { inner.call(req).await });
+        }
+
+        // Authentication failed, the server turns this into a 401
+        Box::pin(async { Err(Error::Unauthorized("missing or invalid token".to_string())) })
+    }
 }
 ```
 
@@ -402,20 +505,19 @@ fn validate_token(token: &str, secret: &str) -> bool {
 
 Here's a complete example showing how to use multiple middleware components:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi_middleware::{ServiceBuilder, LoggerLayer, CorsLayer, CompressionLayer};
-use std::time::Duration;
+use toxi::middleware::{CompressLayer, LoggerLayer, RequestIdLayer, SecurityHeadersLayer};
 
 async fn handler(_req: Request) -> Result<Response> {
-    Ok(json_response!({
+    Ok(toxi::json_response!({
         "message": "Hello from Toxi with middleware!",
         "timestamp": chrono::Utc::now().to_rfc3339()
     }))
 }
 
 async fn protected_handler(_req: Request) -> Result<Response> {
-    Ok(json_response!({
+    Ok(toxi::json_response!({
         "message": "This is a protected endpoint",
         "status": "authorized"
     }))
@@ -428,21 +530,22 @@ async fn main() -> Result<()> {
     let mut router = Router::new();
     router.get("/", handler);
     router.get("/protected", protected_handler);
-    
+
     // Apply middleware in the correct order
     let service = ServiceBuilder::new()
+        .layer(RequestIdLayer::new())                 // Tag every request
         .layer(LoggerLayer)                           // Log all requests
-        .layer(CorsLayer::permissive())              // Allow cross-origin requests
-        .layer(CompressionLayer::new())              // Compress responses
+        .layer(SecurityHeadersLayer::with_defaults()) // Security headers
+        .layer(CompressLayer::new())                  // Compress responses
         .service(router);
-    
+
     println!("Server listening on http://127.0.0.1:3000");
-    println!("Middleware applied: Logger, CORS, Compression");
+    println!("Middleware applied: RequestId, Logger, SecurityHeaders, Compression, CORS");
     println!("Try: curl http://localhost:3000/");
-    println!("Try: curl http://localhost:3000/protected -H \"Authorization: Bearer token\"");
-    
+
     Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
+        .with_cors(CorsConfig::permissive()) // Allow cross-origin requests
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -451,61 +554,50 @@ async fn main() -> Result<()> {
 
 Middleware can catch and handle errors from downstream services:
 
-```rust
-use tower::{Layer, Service};
-use futures::future::BoxFuture;
-use http::{Request, Response, StatusCode};
+```rust,no_run
+use std::future::Future;
+use std::pin::Pin;
 use std::task::{Context, Poll};
+use toxi::prelude::*;
+use toxi::middleware::tower::Service;
 
+#[derive(Clone)]
 pub struct ErrorHandlingMiddleware<S> {
     inner: S,
 }
 
-impl<S, ReqBody, ResBody> Service<Request<ReqBody>> for ErrorHandlingMiddleware<S>
+impl<S> Service<Request> for ErrorHandlingMiddleware<S>
 where
-    S: Service<Request<ReqBody>, Response = Response<ResBody>, Error = toxi_core::Error> 
-        + Clone 
-        + Send 
-        + 'static,
+    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
     S::Future: Send + 'static,
-    ReqBody: Send + 'static,
-    ResBody: Send + 'static,
 {
-    type Response = Response<ResBody>;
-    type Error = toxi_core::Error;
-    type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
+    type Response = Response;
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, req: Request<ReqBody>) -> Self::Future {
+    fn call(&mut self, req: Request) -> Self::Future {
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
-        
+
         Box::pin(async move {
             match inner.call(req).await {
                 Ok(response) => Ok(response),
                 Err(error) => {
-                    // Convert framework errors to appropriate HTTP responses
-                    let status_code = match &error {
-                        toxi_core::Error::NotFound => StatusCode::NOT_FOUND,
-                        toxi_core::Error::BadRequest(_) => StatusCode::BAD_REQUEST,
-                        toxi_core::Error::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-                        _ => StatusCode::INTERNAL_SERVER_ERROR,
-                    };
-                    
-                    let response = Response::builder()
-                        .status(status_code)
-                        .header("content-type", "application/json")
-                        .body(toxi_core::types::ResponseBody::from(
-                            json!({
-                                "error": status_code.as_str(),
-                                "message": error.to_string()
-                            }).to_string()
-                        ))?;
-                    
-                    Ok(response)
+                    // every toxi::Error knows its status
+                    let status_code = error.status_code();
+
+                    // 5xx detail stays out of the body outside development
+                    let message = toxi::error::client_message(&error);
+
+                    Ok(Response::json_val(json!({
+                        "error": status_code.as_str(),
+                        "message": message
+                    }))
+                    .with_status(status_code))
                 }
             }
         })
@@ -513,10 +605,13 @@ where
 }
 ```
 
+Without such a layer the server already answers an `Err` with its status
+and a `{"error": ...}` JSON body.
+
 ## Best Practices
 
-1. **Order Matters**: Place authentication/authorization middleware early in the chain
-2. **Performance**: Be mindful of the overhead each middleware adds
+1. **Order Matters**: Place authentication/authorization middleware early in the chain, and caching below it
+2. **Cost**: Be mindful of the work each middleware adds per request
 3. **Error Handling**: Implement proper error handling in your middleware
 4. **Logging**: Use structured logging for better observability
 5. **Security**: Apply security headers and validations consistently
