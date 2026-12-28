@@ -33,6 +33,8 @@ toxi new my_api --project-type api
 toxi new my_web --template web
 ```
 
+Project types: `api`, `fullstack`, `microservice`, `serverless`, `bare` (aliases `web`, `minimal`, `byo`).
+
 Generated structure includes standard directories. The CLI tools expect this layout for commands like `toxi generate` and `toxi migrate`.
 
 ## Code Generation
@@ -67,7 +69,7 @@ toxi dev --port 8080 --watch src
 Builds the binary once, runs it, and rebuilds on file changes. Watches source
 and config paths, swaps the running server after a successful build, keeps the
 old one up if the build fails. A `touch` with no content change does not
-trigger a rebuild. Compile times are the same as manual `cargo build`.
+trigger a rebuild. It builds with cargo; when mold or lld is installed it links with it, and on machines with less memory than cores it lowers cargo's job count.
 
 ## Single File Execution
 
@@ -76,7 +78,7 @@ toxi run script.rs
 toxi run script.rs --deps serde,chrono
 ```
 
-Creates temp projects for standalone files. Useful for scripts and prototypes, not for production code.
+A standalone file is built in a cached project under `~/.cache/toxi-run` (or `$XDG_CACHE_HOME/toxi-run`) that later runs reuse. A file inside a project is copied into `src/bin/` for the run. Useful for scripts and prototypes, not for production code.
 
 ## Process Management
 
@@ -86,7 +88,7 @@ toxi pm2 list
 toxi pm2 stop <name>
 ```
 
-Stores process state locally. For production deployment, use systemd, Docker, or Kubernetes instead.
+Stores process state in `.toxi_procs.json` in the current directory. For production deployment, use systemd, Docker, or Kubernetes instead.
 
 ## Debug and Output
 
