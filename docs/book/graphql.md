@@ -4,19 +4,53 @@ GraphQL provides a powerful alternative to REST APIs, allowing clients to reques
 
 ## Overview
 
-Toxi's GraphQL integration includes:
-- Schema definition with Rust types
-- Query and mutation resolvers
-- Subscription support
-- Integration with Toxi's routing system
-- Type safety with Juniper integration
-- Real-time subscriptions
+`toxi-graphql` serves a [Juniper](https://docs.rs/juniper) schema from a
+Toxi router:
+
+- schema definition with Rust types, through Juniper
+- query and mutation resolvers
+- `GraphQLHandler`, which mounts `POST /graphql` (and, if you ask, a
+  playground page on `GET`) on your router
+
+Subscriptions are not served. A schema may declare a subscription root and
+its queries and mutations still work, but nothing answers a subscription.
+
+```rust,ignore
+// Needs juniper, which the docs build does not depend on.
+use juniper::{EmptyMutation, EmptySubscription, RootNode};
+use toxi::core::Router;
+use toxi_graphql::GraphQLHandler;
+
+struct Blog { posts: Vec<String> }
+impl juniper::Context for Blog {}
+
+struct Query;
+
+#[juniper::graphql_object(Context = Blog)]
+impl Query {
+    fn posts(ctx: &Blog) -> Vec<String> { ctx.posts.clone() }
+}
+
+let schema = RootNode::new(Query, EmptyMutation::<Blog>::new(), EmptySubscription::<Blog>::new());
+
+// one context per request, built by this closure
+let handler = GraphQLHandler::with_context(schema, || Blog { posts: vec![] })
+    .with_playground(cfg!(debug_assertions));
+
+let mut router = Router::new();
+handler.mount(&mut router).unwrap();
+```
+
+`mount_at` takes another path. The playground is off by default because it
+exposes the whole schema. The hand-written handlers further down show what
+`GraphQLHandler` does for you.
 
 ## Basic GraphQL Setup
 
 Set up a basic GraphQL endpoint:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use juniper::{EmptyMutation, EmptySubscription, RootNode};
 
@@ -119,6 +153,7 @@ struct DatabaseContext;
 Define more complex schemas with mutations and relationships:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use juniper::{FieldResult, GraphQLInputObject};
 
@@ -330,6 +365,7 @@ fn create_advanced_schema() -> Schema {
 Integrate GraphQL with Toxi's routing system:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use std::sync::Arc;
 
@@ -471,6 +507,7 @@ async fn main() -> Result<()> {
 Connect GraphQL resolvers to your database:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use toxi_db::Model;
 use serde::{Deserialize, Serialize};
@@ -639,6 +676,7 @@ fn create_db_schema() -> DbSchema {
 Secure your GraphQL endpoints:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 
 // Context with authentication info
@@ -819,9 +857,11 @@ fn create_secured_schema() -> SecuredSchema {
 
 ## Subscriptions
 
-Implement real-time GraphQL subscriptions:
+`toxi-graphql` does not serve subscriptions; this section is a sketch of
+doing it yourself over a WebSocket and is not wired to the crate.
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use juniper::http::GraphQLRequest;
 use futures::stream::Stream;
@@ -948,6 +988,7 @@ struct SubscriptionMessage {
 Optimize GraphQL performance:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1120,6 +1161,7 @@ fn create_optimized_schema() -> OptimizedSchema {
 Test your GraphQL endpoints:
 
 ```rust,ignore
+// Needs juniper, which the docs build does not depend on.
 use toxi::prelude::*;
 use toxi_testing::TestServer;
 
@@ -1286,7 +1328,6 @@ GraphQL integration in Toxi provides:
 - **Query and Mutation Support**: Handle data fetching and modifications
 - **Database Integration**: Connect resolvers to your data models
 - **Authentication**: Secure your GraphQL endpoints
-- **Subscriptions**: Real-time data updates via WebSockets
 - **Performance Optimization**: DataLoader pattern and caching
 - **Testing**: Comprehensive testing utilities
 - **Error Handling**: Proper GraphQL error responses
