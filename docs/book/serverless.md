@@ -23,16 +23,20 @@ only cost memory you are billed for.
 
 ## One binary, both ways
 
-```rust
-use toxi_core::serverless;
+```rust,ignore
+// Needs the `lambda` feature, which the docs build leaves off.
+use toxi_core::{serverless, Application, Request, Response, Result};
+use toxi_config::Config;
+# async fn hello(_req: Request) -> Result<Response> { Ok(Response::text("hi")) }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(Config::load()?);
+    let config = Config::load().map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
+    let mut app = Application::new(config);
     app.router_mut().get("/hello", hello);
 
     if serverless::in_lambda() {
-        serverless::serve(app.into_service()).await
+        serverless::serve(app.into_router()).await
     } else {
         app.run().await
     }
@@ -43,7 +47,9 @@ async fn main() -> Result<()> {
 the check `toxi dev` wants: the same binary runs locally as an ordinary
 server and in the sandbox as a function.
 
-`toxi new <name> --type serverless` scaffolds this.
+`toxi new <name> --type serverless` scaffolds this. A `Router` is itself
+the service `serve` wants, so `serve(router)` works without an
+`Application` too.
 
 ## Payload formats
 
@@ -64,15 +70,20 @@ error. An HTTP caller wants a status code, and retrying a 404 helps nobody.
 
 A queue, a schedule or a bus carries no HTTP at all. Use `serve_events`:
 
-```rust
+```rust,ignore
+// Needs the `lambda` feature, which the docs build leaves off.
+# use toxi_core::serverless;
+# async fn process(_r: &serde_json::Value) -> toxi_core::Result<()> { Ok(()) }
+# async fn demo() -> toxi_core::Result<()> {
 serverless::serve_events(|event: serde_json::Value| async move {
     let records = event["Records"].as_array().cloned().unwrap_or_default();
-    for record in records {
-        process(&record).await.map_err(|e| e.to_string())?;
+    for record in &records {
+        process(record).await.map_err(|e| e.to_string())?;
     }
     Ok(serde_json::json!({ "processed": records.len() }))
 })
 .await
+# }
 ```
 
 The difference that matters: here a handler returning `Err` **is** a
@@ -82,8 +93,11 @@ is the opposite of what an HTTP caller wants.
 ## What the invocation tells you
 
 Each invocation carries its request id, the deadline the sandbox set, the
-invoked ARN and the X-Ray trace id. The deadline is the one worth using:
-finishing early with a partial answer usually beats being killed.
+invoked ARN and the X-Ray trace id. The runtime reads all four into a
+`serverless::Invocation` for its own bookkeeping, but handlers are not
+handed it: what reaches your code is the trace id, set as
+`_X_AMZN_TRACE_ID` in the environment for each invocation, which is where
+the X-Ray SDKs look for it.
 
 ## Build and deploy
 
