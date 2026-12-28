@@ -14,7 +14,10 @@ toxi-core = { version = "4", features = ["multipart"] }
 
 Fields arrive one at a time, and a field's bytes arrive in chunks:
 
-```rust,ignore
+```rust,no_run
+# use toxi_core::multipart::Multipart;
+# use toxi_core::{Error, Request, Response, Result};
+# use serde_json::json;
 async fn upload(mut req: Request) -> Result<Response> {
     let mut form = Multipart::from_body(&mut req)?;
 
@@ -62,7 +65,8 @@ filesystem and nothing to you. It is documented as untrusted and you should
 treat it that way.
 
 `safe_file_name()` reduces it to something that can only name a file.
-`save_in` uses that, and then checks the result is still inside the
+`save_in` uses that, refuses a field whose name leaves nothing usable, and
+then checks the result is still inside the
 directory it was given, so a crafted name cannot escape.
 
 If you build a path yourself, do the same two things.
@@ -82,9 +86,12 @@ On top of it, `Limits` bounds the parts:
 | `max_field_size` | 1 MiB | a field with no filename, collected with `text` or `bytes` |
 | `max_file_size` | 32 MiB | a field with a filename |
 
-```rust,ignore
+```rust,no_run
+# use toxi_core::multipart::{Limits, Multipart};
+# fn demo(mut req: toxi_core::Request) -> toxi_core::Result<()> {
 let limits = Limits { max_file_size: 256 * 1024 * 1024, ..Default::default() };
 let mut form = Multipart::from_body_with(&mut req, limits)?;
+# Ok(()) }
 ```
 
 The file figure is a ceiling, not an allocation. With `save_in` or `chunk`
@@ -92,7 +99,10 @@ nothing near it is ever in memory.
 
 ## A complete handler
 
-```rust,ignore
+```rust,no_run
+# use toxi_core::multipart::Multipart;
+# use toxi_core::{Error, Request, Response, Result};
+# use serde_json::json;
 async fn avatar(mut req: Request) -> Result<Response> {
     let mut form = Multipart::from_body(&mut req)?;
     let mut saved = None;
