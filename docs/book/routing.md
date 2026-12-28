@@ -6,7 +6,7 @@ Routing is how your Toxi application maps HTTP requests to handler functions. Th
 
 Routes in Toxi are defined by mapping HTTP methods and paths to handler functions:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 // Define a handler function
@@ -22,7 +22,7 @@ async fn main() -> Result<()> {
     router.get("/", hello_world);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -31,7 +31,7 @@ async fn main() -> Result<()> {
 
 Toxi supports all standard HTTP methods:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 async fn handle_get(_req: Request) -> Result<Response> {
@@ -65,7 +65,7 @@ async fn main() -> Result<()> {
     router.patch("/resource", handle_patch);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -74,9 +74,9 @@ async fn main() -> Result<()> {
 
 Toxi supports path parameters that can be extracted using the `Path` extractor:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use serde::Deserialize;
+use toxi::json_response;
 
 // Handler with path parameter
 async fn get_user(Path(user_id): Path<u32>) -> Result<Response> {
@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
     router.get("/users/:user_id/posts/:post_id", get_user_post);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -116,8 +116,9 @@ async fn main() -> Result<()> {
 
 You can also use a named struct for better organization:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -145,14 +146,21 @@ async fn get_user_post_by_struct(Path(params): Path<UserPostId>) -> Result<Respo
         "title": format!("Post {} by User {}", params.post_id, params.user_id)
     }))
 }
+
+let mut router = Router::new();
+router.get("/users/:user_id", get_user_by_struct);
+router.get("/users/:user_id/posts/:post_id", get_user_post_by_struct);
 ```
+
+The struct's field names have to match the `:names` in the pattern.
 
 ## Query Parameters
 
 Query parameters can be extracted using the `Query` extractor:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
+use toxi::json_response;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -191,25 +199,27 @@ async fn main() -> Result<()> {
     router.get("/users", get_users);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
 
 ## Route Groups and Nesting
 
-You can group related routes for better organization:
+There is no `nest` or `group` method: a group is a shared prefix in the
+patterns you register. You can group related routes for better organization:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
+use toxi::json_response;
 
 // API versioning example
 async fn v1_users(_req: Request) -> Result<Response> {
-    Ok(json_response!({ "version": "3.0", "endpoint": "users" }))
+    Ok(json_response!({ "version": "1", "endpoint": "users" }))
 }
 
 async fn v2_users(_req: Request) -> Result<Response> {
-    Ok(json_response!({ "version": "3.0", "endpoint": "users", "enhanced": true }))
+    Ok(json_response!({ "version": "2", "endpoint": "users", "enhanced": true }))
 }
 
 #[tokio::main]
@@ -221,7 +231,7 @@ async fn main() -> Result<()> {
     router.get("/api/v2/users", v2_users);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
@@ -230,7 +240,7 @@ async fn main() -> Result<()> {
 
 Toxi supports wildcard routes for catch-all functionality:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 async fn catch_all(_req: Request) -> Result<Response> {
@@ -241,72 +251,116 @@ async fn catch_all(_req: Request) -> Result<Response> {
 async fn main() -> Result<()> {
     let mut router = Router::new();
     
-    // Register your specific routes first
-    router.get("/", |_req| async { Ok(Response::text("Home page".to_string())) });
-    router.get("/about", |_req| async { Ok(Response::text("About page".to_string())) });
-    
-    // Wildcard route should be registered last
-    // This will catch any routes not matched by previous handlers
-    router.get("/*", catch_all);
+    router.get("/", || async { Response::text("Home page") });
+    router.get("/about", || async { Response::text("About page") });
+
+    // Catches any GET not matched by a more specific route,
+    // whatever order they were registered in
+    router.get("/*rest", catch_all);
     
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
 
 ## Route Middleware
 
-You can apply middleware to specific routes or route groups:
+`Router::layer` wraps every route registered *after* it, so routes added
+before the call stay unwrapped. The layer's service has to be an
+`Endpoint`, which is a handler after extraction: it takes the request and
+returns a boxed future of `Result<Response>`.
 
-```rust,ignore
+```rust,no_run
+use std::future::Future;
+use std::pin::Pin;
 use toxi::prelude::*;
+use toxi::router::Endpoint;
 
-async fn logging_middleware(req: Request, next: Next) -> Result<Response> {
-    println!("Request: {} {}", req.method(), req.uri());
-    let response = next.run(req).await?;
-    println!("Response: {}", response.status());
-    Ok(response)
+struct Logging<E>(E);
+
+impl<E: Endpoint> Endpoint for Logging<E> {
+    fn call(&self, req: Request) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> {
+        println!("Request: {} {}", req.method(), req.uri());
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let response = next.await?;
+            println!("Response: {}", response.status());
+            Ok(response)
+        })
+    }
+}
+
+struct LoggingLayer;
+
+impl<E> tower::Layer<E> for LoggingLayer {
+    type Service = Logging<E>;
+    fn layer(&self, inner: E) -> Self::Service {
+        Logging(inner)
+    }
+}
+
+async fn public_route() -> Response {
+    Response::text("Anyone can see this")
 }
 
 async fn protected_route(_req: Request) -> Result<Response> {
-    Ok(Response::text("This is a protected route".to_string()))
+    Ok(Response::text("This is a protected route"))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut router = Router::new();
-    
-    // Apply middleware to a specific route
-    router.get("/protected")
-        .middleware(logging_middleware)
-        .handler(protected_route);
-    
+    router.get("/", public_route);
+
+    // Apply middleware to the routes registered from here on
+    let mut router = router.layer(LoggingLayer);
+    router.get("/protected", protected_route);
+
     Server::new(router)
-        .listen("127.0.0.1:3000".parse()?)
+        .listen("127.0.0.1:3000")
         .await
 }
 ```
 
+Middleware for the whole application goes around the router with
+`ServiceBuilder` instead; see [Middleware](./middleware.md).
+
 ## Route Organization Best Practices
 
-### 1. Order Matters
-Register more specific routes before general ones:
+### 1. Order Does Not Matter
+A literal segment always beats a `:param`, and a `:param` beats a `*`,
+so both of these orders route `/users/list` to `list_users`:
 
-```rust,ignore
-// Correct order
+```rust
+# use toxi::prelude::*;
+# async fn get_user() -> Response { Response::text("one") }
+# async fn list_users() -> Response { Response::text("all") }
+# let mut router = Router::new();
 router.get("/users/:id", get_user);
-router.get("/users/list", list_users); // More specific than /users/:id
+router.get("/users/list", list_users); // still reached
 
-// Wrong order - this would never be reached
-// router.get("/users/list", list_users);
-// router.get("/users/:id", get_user);  // Would match /users/list first
+// the same table, the other way round
+router.get("/users/list", list_users);
+router.get("/users/:id", get_user);
 ```
+
+Registering the same method and path twice keeps the last one.
 
 ### 2. Group Related Routes
 Keep related functionality together:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# async fn get_users() -> Response { Response::ok() }
+# async fn create_user() -> Response { Response::ok() }
+# async fn get_user() -> Response { Response::ok() }
+# async fn update_user() -> Response { Response::ok() }
+# async fn delete_user() -> Response { Response::ok() }
+# async fn get_posts() -> Response { Response::ok() }
+# async fn create_post() -> Response { Response::ok() }
+# async fn get_post() -> Response { Response::ok() }
+# let mut router = Router::new();
 // Group user-related routes
 router.get("/users", get_users);
 router.post("/users", create_user);
@@ -323,7 +377,7 @@ router.get("/posts/:id", get_post);
 ### 3. Use Descriptive Names
 Make your route patterns descriptive and consistent:
 
-```rust,ignore
+```text
 // Good: clear and RESTful
 "/users/:user_id/posts/:post_id/comments"
 "/api/v1/users/search"
@@ -343,7 +397,7 @@ Routing in Toxi is straightforward and flexible:
 - Extract path parameters with `Path<T>`
 - Extract query parameters with `Query<T>`
 - Organize routes logically and consistently
-- Register specific routes before general/wildcard routes
-- Apply middleware as needed for specific routes or groups
+- Specific routes win over `:param` and wildcard routes in any order
+- Apply middleware to a set of routes with `Router::layer`, or to everything with `ServiceBuilder`
 
 With these routing fundamentals, you can create well-structured applications that handle various types of requests effectively.
