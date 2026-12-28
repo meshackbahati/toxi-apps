@@ -1,4 +1,4 @@
-# Framework Guide: Building Real Applications with Toxi (v3.1.0)
+# Framework Guide: Building Real Applications with Toxi
 
 This guide is a practical map for building production services with Toxi.
 
@@ -54,13 +54,15 @@ The `[env]` table injects variables into the process environment so `std::env::v
 ### Loading config in code
 
 ```rust
-use toxi::prelude::*;
 use toxi_config::Config;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 let config = Config::load()?;
 let db_url = &config.database.url;
 let port = config.server.port;
 let api_key = std::env::var("WATU_API_KEY").ok();
+# let _ = (db_url, port, api_key);
+# Ok(()) }
 ```
 
 ### Override precedence (highest wins)
@@ -68,8 +70,11 @@ let api_key = std::env::var("WATU_API_KEY").ok();
 1. OS environment variables (exported in shell)
 2. `.env` file values
 3. `toxi.toml [env]` table
-4. `toxi.toml` section defaults
+4. `toxi.toml` sections (`[server]`, `[database]` and so on)
 5. Hardcoded defaults
+
+[Configuration](configuration.md) has the full rules, including `$VAR`
+references inside `toxi.toml`.
 
 Blank `.env` entries (`KEY=`) are treated as unset, so the `[env]` fallback applies. Set `TOXI_SKIP_DOTENV=1` to skip `.env` loading entirely.
 
@@ -85,7 +90,8 @@ Blank `.env` entries (`KEY=`) are treated as unset, so the `[env]` fallback appl
 
 Use typed errors per domain and map them at the HTTP boundary.
 
-- validation -> `400`
+- malformed input -> `400` (`Error::BadRequest`)
+- validation -> `422` (`Error::Validation`)
 - auth errors -> `401`/`403`
 - missing resources -> `404`
 - conflicts -> `409`
