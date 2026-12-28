@@ -11,8 +11,8 @@
 
 ## Routing
 
-```rust
-// Rocket, attribute-based
+```rust,ignore
+// Rocket code, shown for comparison.
 #[get("/users/<id>")]
 fn get_user(id: u64) -> Json<User> { ... }
 
@@ -21,16 +21,29 @@ fn create_user(user: Json<NewUser>) -> Json<User> { ... }
 ```
 
 ```rust
-// Toxi, method-chaining
-Router::new()
-    .get("/users/:id", get_user)
-    .post("/users", create_user)
+// Toxi, one registration call per route
+use toxi::{Json, Path, Response, Result, Router};
+
+#[derive(serde::Deserialize)]
+struct NewUser { name: String }
+
+async fn get_user(Path(id): Path<u64>) -> Result<Response> {
+    Ok(Response::json(serde_json::json!({ "id": id })))
+}
+
+async fn create_user(Json(user): Json<NewUser>) -> Result<Response> {
+    Ok(Response::json(serde_json::json!({ "name": user.name })))
+}
+
+let mut router = Router::new();
+router.get("/users/:id", get_user);
+router.post("/users", create_user);
 ```
 
 ## State
 
-```rust
-// Rocket
+```rust,ignore
+// Rocket code, shown for comparison.
 use std::sync::Arc;
 
 struct AppState { pool: sqlx::PgPool }
@@ -43,20 +56,24 @@ fn index(state: &State<Arc<AppState>>) -> String {
 
 ```rust
 // Toxi
-use toxi::{State, Router};
 use std::sync::Arc;
+use toxi::{Response, Router, State};
 
-struct AppState { pool: sqlx::PgPool }
+struct AppState { pool: toxi::db::DbPool }
 
-async fn index(State(state): State<Arc<AppState>>) -> String {
-    format!("Pool: {}", state.pool)
+async fn index(State(state): State<Arc<AppState>>) -> Response {
+    Response::text(format!("Pool: {:?}", state.pool))
 }
+
+// register once: router.with_state(Arc::new(AppState { pool }))
+let mut router = Router::new();
+router.get("/", index);
 ```
 
 ## Data Extractors
 
-```rust
-// Rocket
+```rust,ignore
+// Rocket code, shown for comparison.
 #[post("/form")]
 fn submit(form: Form<FormData>) -> String { ... }
 
@@ -65,16 +82,24 @@ fn submit_json(data: Json<Payload>) -> String { ... }
 ```
 
 ```rust
-// Toxi, nearly identical
-Router::new()
-    .post("/form", |form: Form<FormData>| async { "ok" })
-    .post("/json", |data: Json<Payload>| async { "ok" });
+// Toxi
+use toxi::{Form, Json, Response, Router};
+
+#[derive(serde::Deserialize)]
+struct FormData { name: String }
+
+#[derive(serde::Deserialize)]
+struct Payload { name: String }
+
+let mut router = Router::new();
+router.post("/form", |Form(form): Form<FormData>| async move { Response::text(form.name) });
+router.post("/json", |Json(data): Json<Payload>| async move { Response::text(data.name) });
 ```
 
 ## Templates
 
-```rust
-// Rocket (rocket_dyn_templates)
+```rust,ignore
+// Rocket code, shown for comparison.
 use rocket_dyn_templates::{Template, context};
 
 #[get("/")]
@@ -85,17 +110,21 @@ fn index() -> Template {
 
 ```rust
 // Toxi
-use toxi::template::TemplateContext;
+use toxi::{AnyResult, Response, State};
+use toxi::template::{Context, TemplateContext};
 
-async fn index(ctx: TemplateContext) -> String {
-    ctx.render("index", &[("name", "world")])
+// router.with_state(TemplateContext::new("templates"));
+async fn index(State(templates): State<TemplateContext>) -> AnyResult<Response> {
+    let mut ctx = Context::new();
+    ctx.set("name", "world");
+    Ok(Response::html(templates.render("index.html", &ctx)?))
 }
 ```
 
 ## Error Handling / Catchers
 
-```rust
-// Rocket
+```rust,ignore
+// Rocket code, shown for comparison.
 #[catch(404)]
 fn not_found() -> String {
     "Resource not found".to_string()
@@ -106,15 +135,19 @@ rocket::build().register("/", catchers![not_found])
 
 ```rust
 // Toxi, early return with framework errors
-async fn handler() -> Result<&'static str, toxi::Error> {
+use toxi::Response;
+
+async fn handler() -> Result<Response, toxi::Error> {
     Err(toxi::Error::NotFound("Resource not found".into()))
 }
 ```
 
-## Fairings → Middleware
+A path with no route is answered 404 by the router, and every error response is JSON: `{"error": "<message>"}`.
 
-```rust
-// Rocket
+## Fairings to Middleware
+
+```rust,ignore
+// Rocket code, shown for comparison.
 struct Logger;
 #[rocket::async_trait]
 impl Fairing for Logger {
@@ -124,30 +157,43 @@ impl Fairing for Logger {
 ```
 
 ```rust
-// Toxi, Tower layer
-use tower_http::trace::TraceLayer;
+// Toxi, a Tower layer around the router
+use toxi::{Response, Router};
+use toxi::middleware::{LoggerLayer, ServiceBuilder};
 
-Router::new()
-    .get("/", handler)
-    .layer(TraceLayer::new_for_http())
+async fn handler() -> Response {
+    Response::text("hi")
+}
+
+let mut router = Router::new();
+router.get("/", handler);
+
+let app = ServiceBuilder::new().layer(LoggerLayer).service(router);
 ```
 
 ## Launch
 
-```rust
-// Rocket
+```rust,ignore
+// Rocket code, shown for comparison.
 #[rocket::main]
 async fn main() {
     rocket::build().mount("/", routes![index]).launch().await;
 }
 ```
 
-```rust
+```rust,no_run
 // Toxi
+use toxi::{Response, Router, Server};
+
+async fn index() -> Response {
+    Response::text("hello")
+}
+
 #[tokio::main]
 async fn main() {
-    let app = Router::new().get("/", index);
-    toxi::serve(app, "0.0.0.0:3000").await.unwrap();
+    let mut router = Router::new();
+    router.get("/", index);
+    Server::new(router).listen("0.0.0.0:3000").await.unwrap();
 }
 ```
 
@@ -155,17 +201,17 @@ async fn main() {
 
 | Rocket | Toxi |
 |--------|------|
-| Attribute-based routing (`#[get]`, `#[post]`) | Method-chaining (`router.get()`, `.post()`) |
+| Attribute-based routing (`#[get]`, `#[post]`) | Registration calls (`router.get()`, `router.post()`) |
 | `&State<T>` | `State<Arc<T>>` |
 | `#[catch]` for error handling | `Error::NotFound`, `Error::BadRequest` etc. |
 | Fairings system | Tower middleware (Layered) |
 | `#[launch]` / `#[rocket::main]` | `#[tokio::main]` |
-| `context!` macro for templates | `(&[("key", "val")])` tuples |
+| `context!` macro for templates | `Context::new()` and `ctx.set("key", value)` |
 | Managed pool via Rocket state | `DbPool` wrapper or raw sqlx |
 
 ## Notes
 
-- Rocket uses `{id}` or `<id>` in routes; Toxi uses `:id`.
+- Rocket uses `<id>` in routes; Toxi uses `:id`.
 - Toxi handlers must be `async fn`; Rocket supports sync handlers.
 - Rocket's form/query/JSON extractors map directly to Toxi equivalents.
-- No need for Rocket's `build` / `launch` ceremony, just `toxi::serve`.
+- No need for Rocket's `build` / `launch` ceremony, just `Server::new(router).listen(addr)`.
