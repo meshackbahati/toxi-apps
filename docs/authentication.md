@@ -1,6 +1,6 @@
 # Authentication and Authorization
 
-Toxi provides comprehensive authentication and authorization features to secure your web applications.
+Toxi provides authentication and authorization building blocks to secure your web applications.
 
 ## Overview
 
@@ -16,14 +16,28 @@ The authentication module includes:
 - Password reset
 - Two-factor authentication (2FA)
 
+These are parts, not a finished login system: there are no built-in routes,
+user table or login page. You write the handlers and call these from them.
+
 ## Installation
 
-Add the auth feature to your `Cargo.toml`:
+`auth` is in the default feature set, together with `database`, which the
+role, permission, API key and token-store parts need:
 
 ```toml
 [dependencies]
-toxi = { version = "4", features = ["auth"] }
+toxi = "4"
 ```
+
+OAuth2 and the Redis session store are opt in:
+
+```toml
+[dependencies]
+toxi = { version = "4", features = ["auth-oauth2", "auth-redis"] }
+```
+
+With `default-features = false, features = ["auth"]` you get JWT, sessions,
+password hashing and the TOTP maths, and no database crate is compiled.
 
 ## JWT Authentication
 
@@ -34,36 +48,43 @@ JSON Web Tokens (JWT) provide stateless authentication for your applications.
 ```rust
 use toxi::auth::JwtManager;
 
-let jwt_manager = JwtManager::new("your-super-secret-key-here".to_string());
+// read the secret from the environment, never a literal in real code
+let secret = std::env::var("JWT_SECRET").unwrap_or_else(|_| "dev-only".to_string());
+let jwt_manager = JwtManager::new(secret);
 ```
+
+Build one `JwtManager` at start-up and share it (it is not `Clone`, so wrap
+it in an `Arc`). It derives its keys once.
 
 ### Creating Tokens
 
 ```rust
-use toxi::auth::{JwtManager, create_token, Claims};
+use toxi::auth::{Claims, JwtManager};
 
-let jwt_manager = JwtManager::new("secret-key".to_string());
+fn main() -> Result<(), toxi::auth::AuthError> {
+    let jwt_manager = JwtManager::new("secret-key".to_string());
 
-let claims = Claims {
-    sub: "user-id".to_string(),
-    exp: 1234567890,  // Unix timestamp for expiration
-    iat: 1234567800,  // Unix timestamp for issued at
-    ..Default::default()  // Other default claims
-};
+    // user id, lifetime in seconds
+    let claims = Claims::new("user-id".to_string(), 3600);
 
-let token = create_token(&jwt_manager, claims)?;
-println!("Generated token: {}", token);
+    let token = jwt_manager.generate_token(&claims)?;
+    println!("Generated token: {}", token);
+    Ok(())
+}
 ```
+
+`create_token(user_id, secret, expiry_secs)` does the same in one call, but
+builds a new manager each time. Fine for tests and scripts.
 
 ### Verifying Tokens
 
 ```rust
-use toxi::auth::{JwtManager, verify_token, Claims};
+use toxi::auth::JwtManager;
 
 let jwt_manager = JwtManager::new("secret-key".to_string());
 let token = "your.jwt.token.here";
 
-match verify_token(&jwt_manager, &token) {
+match jwt_manager.verify(token) {
     Ok(claims) => {
         println!("Valid token for user: {}", claims.sub);
     }
@@ -73,56 +94,72 @@ match verify_token(&jwt_manager, &token) {
 }
 ```
 
+Verification checks the HS256 signature and requires `exp` to be in the
+future (60 seconds of leeway). There is no issuer or audience check. Nothing
+keeps a list of issued tokens, so a token is good until it expires: keep
+lifetimes short, and use sessions when a login must be revocable.
+
 ### JWT Claims
 
-The `Claims` struct contains standard JWT claims:
+The `Claims` struct:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sub` | `String` | Subject, normally the user id |
+| `exp` | `usize` | Expiry, Unix seconds |
+| `iat` | `usize` | Issued at, Unix seconds |
+| `nbf` | `usize` | Not before, Unix seconds |
+| `roles` | `Option<Vec<String>>` | Left out of the token when `None` |
+| `permissions` | `Option<Vec<String>>` | Left out when `None` |
 
 ```rust
 use toxi::auth::Claims;
 
-let claims = Claims {
-    sub: "user-id".to_string(),      // Subject (user identifier)
-    exp: 1234567890,                 // Expiration time (Unix timestamp)
-    iat: 1234567800,                 // Issued at time (Unix timestamp)
-    iss: "your-app".to_string(),     // Issuer
-    aud: "your-audience".to_string(), // Audience
-};
+// sets iat and nbf to now, exp to now + 3600
+let claims = Claims::new("user-id".to_string(), 3600)
+    .with_roles(vec!["admin".to_string()])
+    .with_permissions(vec!["posts.write".to_string()]);
+
+assert!(claims.has_role("admin"));
+assert!(!claims.has_permission("posts.delete"));
 ```
 
 ### JWT in Request Handlers
 
 ```rust
+use std::sync::Arc;
 use toxi::prelude::*;
-use toxi::auth::{JwtManager, verify_token};
+use toxi::auth::JwtManager;
 
-async fn protected_handler(
-    mut req: Request,
-    jwt_manager: &JwtManager
-) -> Result<Response> {
-    // Extract token from Authorization header
-    if let Some(auth_header) = req.headers().get("authorization") {
-        let auth_str = auth_header.to_str().unwrap_or("");
-        if auth_str.starts_with("Bearer ") {
-            let token = &auth_str[7..];  // Remove "Bearer " prefix
-            
-            match verify_token(jwt_manager, token) {
-                Ok(claims) => {
-                    // Token is valid, proceed with request
-                    Ok(json_response!({
-                        "message": "Access granted",
-                        "user_id": claims.sub
-                    }))
-                }
-                Err(_) => Err(Error::Unauthorized("Invalid token".to_string())),
-            }
-        } else {
-            Err(Error::Unauthorized("Invalid authorization format".to_string()))
-        }
-    } else {
-        Err(Error::Unauthorized("Missing authorization header".to_string()))
+async fn protected_handler(mut req: Request) -> Result<Response> {
+    let State(jwt_manager): State<Arc<JwtManager>> = State::from_request(&mut req).await?;
+
+    // Authorization: Bearer <token>
+    let token = req
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or_else(|| Error::Unauthorized("Missing or malformed authorization header".to_string()))?;
+
+    match jwt_manager.verify(token) {
+        Ok(claims) => Ok(toxi::json_response!({
+            "message": "Access granted",
+            "user_id": claims.sub
+        })),
+        Err(_) => Err(Error::Unauthorized("Invalid token".to_string())),
     }
 }
+
+let mut router = Router::new();
+router.with_state(Arc::new(JwtManager::new("secret-key".to_string())));
+router.get("/protected", protected_handler);
 ```
+
+A handler that takes the raw `Request` cannot also take extractors, so it
+calls `State::from_request` itself to reach what `router.with_state` stored.
+`toxi::auth::middleware::AuthLayer` does the same check as a tower layer for
+a whole service and inserts the `Claims` into the request extensions.
 
 ## Session Management
 
@@ -130,213 +167,253 @@ Toxi provides session management for stateful authentication.
 
 ### Session Stores
 
-Toxi supports different session storage backends:
-
 ```rust
-use toxi::auth::{SessionManager, InMemorySessionStore, RedisSessionStore};
+use std::sync::Arc;
+use toxi::auth::{InMemorySessionStore, SessionManager, SessionStore};
 
-// In-memory store (for development)
-let session_store = InMemorySessionStore::new();
-let session_manager = SessionManager::new(session_store);
+// In-memory store (for development, or a single process)
+let store: Arc<dyn SessionStore> = Arc::new(InMemorySessionStore::new());
+let session_manager = SessionManager::new(store);
 
-// Redis store (for production)
-// let redis_store = RedisSessionStore::new("redis://127.0.0.1:6379").await?;
-// let session_manager = SessionManager::new(redis_store);
+// Redis store, needs the `auth-redis` feature:
+// let store: Arc<dyn SessionStore> =
+//     Arc::new(toxi::auth::RedisSessionStore::new("redis://127.0.0.1/", "myapp:session")?);
 ```
+
+Stores key sessions by the SHA-256 of the session id, so a dump of the store
+yields nothing replayable. An expired session is refused on read.
 
 ### Working with Sessions
 
 ```rust
-use toxi::auth::Session;
+use std::sync::Arc;
+use toxi::prelude::*;
+use toxi::auth::{Session, SessionManager};
 
-async fn login_handler(
-    mut req: Request,
-    session_manager: &SessionManager
-) -> Result<Response> {
-    // After successful authentication
-    let mut session = session_manager.create_session().await?;
-    session.set("user_id", "12345");
-    session.set("username", "john_doe");
-    
-    // Save session and get session ID
-    let session_id = session.save().await?;
-    
-    // Return session ID in response (typically stored in cookie)
-    let mut response = json_response!({
-        "message": "Login successful",
-        "session_id": session_id
-    });
-    
-    // Set session ID in cookie
-    use http::header::{SET_COOKIE, HeaderValue};
-    let cookie_value = format!("session_id={}; HttpOnly; Path=/", session_id);
-    response.headers_mut().insert(SET_COOKIE, HeaderValue::from_str(&cookie_value)?);
-    
+fn internal(e: impl std::fmt::Display) -> Error {
+    Error::InternalServerError(e.to_string())
+}
+
+async fn login_handler(State(sessions): State<Arc<SessionManager>>) -> Result<Response> {
+    // after the password checked out
+    let mut session = Session::new("12345".to_string(), 3600);
+    session.set_data("username".to_string(), json!("john_doe"));
+
+    let session_id = sessions.create(session).await.map_err(internal)?;
+
+    let mut response = toxi::json_response!({ "message": "Login successful" });
+
+    // the id goes in a cookie, nowhere else
+    let cookie = format!(
+        "session_id={session_id}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600"
+    );
+    response
+        .headers_mut()
+        .insert("set-cookie", cookie.parse().map_err(internal)?);
+
     Ok(response)
 }
 
 async fn profile_handler(
     cookies: Cookies,
-    session_manager: &SessionManager
+    State(sessions): State<Arc<SessionManager>>,
 ) -> Result<Response> {
-    // get session id from cookie
     if let Some(session_id) = cookies.get("session_id") {
-        if let Some(mut session) = session_manager.get_session(session_id).await? {
-            if let Some(user_id) = session.get("user_id") {
-                return Ok(json_response!({
-                    "user_id": user_id,
-                    "username": session.get("username")
-                }));
-            }
+        if let Some(session) = sessions.get(session_id).await.map_err(internal)? {
+            return Ok(toxi::json_response!({
+                "user_id": session.user_id,
+                "username": session.get_data("username")
+            }));
         }
     }
-    
+
     Err(Error::Unauthorized("not authenticated".to_string()))
 }
+
+let mut router = Router::new();
+router.with_state(Arc::new(SessionManager::new_memory()));
+router.post("/login", login_handler);
+router.get("/profile", profile_handler);
 ```
+
+Create a new session at login rather than reusing an id from before the user
+signed in. `toxi::auth::SessionLayer` can load the session from a
+`toxi_session` cookie for every request and put an `Arc<Session>` in the
+request extensions.
 
 ## Password Hashing
 
-Toxi provides secure password hashing and verification:
+Argon2id with a fresh random salt per password:
 
 ```rust
 use toxi::auth::{hash_password, verify_password};
 
-// Hash a password
-let password = "user-password";
-let hashed = hash_password(password)?;
+fn main() -> Result<(), toxi::auth::AuthError> {
+    let password = "user-password";
+    let hashed = hash_password(password)?; // a PHC string, "$argon2id$..."
 
-// Verify a password
-if verify_password(password, &hashed)? {
-    println!("Password is correct");
-} else {
-    println!("Password is incorrect");
+    if verify_password(password, &hashed)? {
+        println!("Password is correct");
+    } else {
+        println!("Password is incorrect");
+    }
+    Ok(())
 }
 ```
+
+`verify_password` answers `Ok(false)` for a wrong password; an `Err` means the
+stored string is not a valid hash. When no account matches the submitted
+email, call `verify_password_or_dummy(password, None)` so the unknown-user
+path costs the same time as a real check. Both functions are slow on purpose;
+under load run them in `tokio::task::spawn_blocking`.
 
 ## API Key Authentication
 
-API keys provide an alternative authentication method for machine-to-machine communication:
+API keys provide an alternative authentication method for machine-to-machine
+communication. They live in an `api_keys` table (needs the `database` feature)
+and only the SHA-256 of a key is stored:
 
-```rust
-use toxi::auth::ApiKey;
+```rust,no_run
+use std::sync::Arc;
+use toxi::auth::{ApiKey, ApiKeyMiddleware};
+use toxi::prelude::*;
 
-// Create an API key
-let api_key = ApiKey::generate("user-id", Some("description"))?;
-let key_value = api_key.key();
+async fn issue(db: &DbPool, user_id: i64) -> DbResult<String> {
+    // the plaintext key exists only here, show it to the user once
+    let (_record, key) = ApiKey::create_for_user(db, user_id, "ci-deploy", None).await?;
+    Ok(key)
+}
 
-// Verify an API key
-if let Some(parsed_key) = ApiKey::parse(key_value) {
-    if parsed_key.verify("user-id") {
-        println!("Valid API key for user: {}", parsed_key.user_id());
-    }
+async fn authenticate(db: Arc<dyn Database>, req: &mut Request) -> Result<i64> {
+    // looks at `Authorization: Bearer <key>`, then `X-API-Key`
+    ApiKeyMiddleware::new(db).authenticate(req).await
 }
 ```
 
+The fourth argument of `create_for_user` is an optional `expires_at` in Unix
+seconds. `authenticate` returns the owner's user id and also inserts it into
+the request extensions as an `i64`. A key in the `api_key` query parameter is
+refused unless you opt in with `ApiKeyMiddleware::new(db).allow_query_param()`,
+because URLs end up in logs and `Referer` headers. `ApiKey::revoke(db, key_id,
+user_id)` deletes a key.
+
 ## Role-Based Access Control (RBAC)
 
-Toxi includes an RBAC system for fine-grained permission control:
+Roles and permissions are rows in the database (`roles`, `permissions`,
+`role_permissions` and `user_roles` tables, which you create in a migration).
+`Role` and `Permission` are the row types, and `AuthorizationService` assigns
+and checks them:
 
-```rust
-use toxi::auth::{Role, Permission};
+```rust,no_run
+use std::sync::Arc;
+use toxi::auth::AuthorizationService;
+use toxi::prelude::*;
 
-// Define roles and permissions
-let admin_role = Role::new("admin");
-let user_role = Role::new("user");
+async fn rbac(pool: DbPool) -> DbResult<()> {
+    let db: Arc<dyn Database> = Arc::new(pool);
+    let auth = AuthorizationService::new(db);
 
-let read_permission = Permission::new("read");
-let write_permission = Permission::new("write");
-let delete_permission = Permission::new("delete");
+    // user 42 gets role 1 (say, "admin")
+    auth.assign_role(42, 1).await?;
 
-// Assign permissions to roles
-admin_role.add_permission(read_permission);
-admin_role.add_permission(write_permission);
-admin_role.add_permission(delete_permission);
-
-user_role.add_permission(read_permission);
+    if auth.user_can(42, "posts.delete").await? {
+        println!("user 42 may delete posts");
+    }
+    let roles: Vec<Role> = auth.user_roles(42).await?;
+    println!("{} roles", roles.len());
+    Ok(())
+}
 ```
 
-### Authorization Middleware
+### Authorization Checks
 
-```rust
+`RequireRole` and `RequirePermission` read the user id (an `i64`) that
+`AuthLayer`, `SessionLayer` or `ApiKeyMiddleware` put on the request, and look
+the user up in the database. Call `require`, which refuses the request with
+an error:
+
+```rust,no_run
+use std::sync::Arc;
 use toxi::prelude::*;
-use toxi::auth::{RequireRole, RequirePermission};
+use toxi::auth::RequireRole;
 
-// Handler that requires admin role
-async fn admin_handler(
-    _req: Request
-) -> Result<Response> {
-    Ok(json_response!({
+async fn admin_handler(mut req: Request) -> Result<Response> {
+    let State(db): State<Arc<dyn Database>> = State::from_request(&mut req).await?;
+
+    // 401 with no user, 403 without the role
+    RequireRole::new("admin", db).require(&req).await?;
+
+    Ok(toxi::json_response!({
         "message": "Admin access granted"
     }))
 }
 
-// Apply role requirement
-let mut router = Router::new();
-router.get("/admin", RequireRole::new("admin", admin_handler));
+fn routes(db: Arc<dyn Database>) -> Router {
+    let mut router = Router::new();
+    router.with_state(db);
+    router.get("/admin", admin_handler);
+    router
+}
 ```
+
+`check` is there too, but it returns a `Granted` value rather than refusing
+the request, so `check(&req).await?` on its own lets everyone through. Use
+`require` unless you branch on the answer.
 
 ## OAuth2 Integration
 
-Toxi provides OAuth2 integration for third-party authentication:
+Behind the `auth-oauth2` feature. Toxi provides an OAuth2 client for
+third-party sign-in:
 
-```rust
-use toxi::auth::{OAuth2Client, OAuth2Config, OAuth2Provider};
+```rust,no_run
+use toxi::auth::oauth2::{generate_pkce, OAuth2Client, ProviderConfig};
 
-// Configure OAuth2 with Google
-let google_config = OAuth2Config {
-    client_id: "your-client-id".to_string(),
-    client_secret: "your-client-secret".to_string(),
-    redirect_uri: "http://localhost:3000/auth/callback".to_string(),
-    scopes: vec!["openid", "profile", "email"],
-};
+async fn demo() -> Result<(), toxi::auth::AuthError> {
+    // Google, with its endpoints and default scopes
+    let config = ProviderConfig::google().to_config(
+        "your-client-id".to_string(),
+        "your-client-secret".to_string(),
+        "http://localhost:3000/auth/callback".to_string(),
+    );
+    let oauth_client = OAuth2Client::new(config);
 
-let oauth_client = OAuth2Client::new(OAuth2Provider::Google, google_config);
+    // start: keep `state` and `verifier` in the user's session
+    let (verifier, challenge) = generate_pkce();
+    let auth_url = oauth_client.authorization_url("random-state", Some(&challenge))?;
+    println!("send the user to {auth_url}");
 
-// Generate authorization URL
-let auth_url = oauth_client.authorization_url()?;
-
-// Handle callback after user authorization
-async fn oauth_callback(
-    Query(params): Query<serde_json::Value>,
-    oauth_client: &OAuth2Client
-) -> Result<Response> {
-    let code = params["code"].as_str().unwrap_or("");
-    
-    match oauth_client.exchange_code(code).await {
-        Ok(token) => {
-            // Get user info
-            let user_info = oauth_client.get_user_info(&token.access_token).await?;
-            
-            Ok(json_response!({
-                "message": "OAuth2 login successful",
-                "user": user_info
-            }))
-        }
-        Err(e) => Err(Error::Unauthorized(format!("OAuth2 error: {}", e))),
-    }
+    // callback: `code` and `state` come from the query string
+    let token = oauth_client
+        .exchange_code_with_state("code", "state-from-query", "random-state", Some(&verifier))
+        .await?;
+    let user_info = oauth_client.get_userinfo(&token.access_token).await?;
+    println!("{user_info}");
+    Ok(())
 }
 ```
+
+`exchange_code_with_state` refuses a callback whose `state` does not match
+the one you stored, which stops a forged callback. `ProviderConfig::github()`
+and `microsoft()` exist too; for any other provider fill in an `OAuth2Config`
+by hand.
 
 ## Complete Authentication Example
 
 Here's a complete example showing user registration, login, and protected routes:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi::auth::{JwtManager, hash_password, verify_password, create_token, Claims};
-use serde::{Deserialize, Serialize};
+use toxi::auth::{hash_password, verify_password_or_dummy, Claims, JwtManager};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-#[derive(Clone)]
 struct AppState {
     jwt_manager: JwtManager,
     // In a real app, you'd use a proper database
-    users: Arc<Mutex<HashMap<String, User>>>,
+    users: Mutex<HashMap<String, User>>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Clone)]
 struct User {
     id: String,
     email: String,
@@ -344,46 +421,38 @@ struct User {
 }
 
 #[derive(Deserialize)]
-struct LoginRequest {
+struct Credentials {
     email: String,
     password: String,
 }
 
-#[derive(Deserialize)]
-struct RegisterRequest {
-    email: String,
-    password: String,
+fn internal(e: impl std::fmt::Display) -> Error {
+    Error::InternalServerError(e.to_string())
 }
 
 async fn register_handler(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<RegisterRequest>
+    Json(payload): Json<Credentials>,
 ) -> Result<Response> {
-    // Check if user already exists
-    {
-        let users = state.users.lock().unwrap();
-        if users.values().any(|u| u.email == payload.email) {
-            return Err(Error::BadRequest("User already exists".to_string()));
-        }
+    if state.users.lock().unwrap().values().any(|u| u.email == payload.email) {
+        return Err(Error::BadRequest("User already exists".to_string()));
     }
-    
-    // Hash password
-    let password_hash = hash_password(&payload.password)?;
-    
-    // Create user
+
+    // argon2 is slow on purpose, keep it off the runtime threads
+    let password = payload.password;
+    let password_hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+
     let user = User {
         id: uuid::Uuid::new_v4().to_string(),
         email: payload.email,
         password_hash,
     };
-    
-    // Save user
-    {
-        let mut users = state.users.lock().unwrap();
-        users.insert(user.id.clone(), user.clone());
-    }
-    
-    Ok(json_response!({
+    state.users.lock().unwrap().insert(user.id.clone(), user.clone());
+
+    Ok(toxi::json_response!({
         "message": "User registered successfully",
         "user_id": user.id
     }))
@@ -391,94 +460,86 @@ async fn register_handler(
 
 async fn login_handler(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<LoginRequest>
+    Json(payload): Json<Credentials>,
 ) -> Result<Response> {
-    // Find user by email
-    let user = {
-        let users = state.users.lock().unwrap();
-        users.values().find(|u| u.email == payload.email).cloned()
-    };
-    
-    if let Some(user) = user {
-        // Verify password
-        if verify_password(&payload.password, &user.password_hash)? {
-            // Create JWT token
-            let claims = Claims {
-                sub: user.id.clone(),
-                exp: (chrono::Utc::now() + chrono::Duration::days(7)).timestamp() as u64,
-                ..Default::default()
-            };
-            
-            let token = create_token(&state.jwt_manager, claims)?;
-            
-            return Ok(json_response!({
+    let user = state
+        .users
+        .lock()
+        .unwrap()
+        .values()
+        .find(|u| u.email == payload.email)
+        .cloned();
+
+    // same cost whether or not the email exists
+    let ok = verify_password_or_dummy(
+        &payload.password,
+        user.as_ref().map(|u| u.password_hash.as_str()),
+    )
+    .map_err(internal)?;
+
+    match user {
+        Some(user) if ok => {
+            let claims = Claims::new(user.id.clone(), 7 * 24 * 3600);
+            let token = state.jwt_manager.generate_token(&claims).map_err(internal)?;
+            Ok(toxi::json_response!({
                 "message": "Login successful",
                 "token": token,
                 "user_id": user.id
-            }));
+            }))
         }
+        _ => Err(Error::Unauthorized("Invalid email or password".to_string())),
     }
-    
-    Err(Error::Unauthorized("Invalid credentials".to_string()))
 }
 
-async fn protected_handler(
-    State(state): State<Arc<AppState>>,
-    mut req: Request
-) -> Result<Response> {
-    // Extract and verify JWT token
-    if let Some(auth_header) = req.headers().get("authorization") {
-        let auth_str = auth_header.to_str().unwrap_or("");
-        if auth_str.starts_with("Bearer ") {
-            let token = &auth_str[7..];
-            
-            match verify_token(&state.jwt_manager, token) {
-                Ok(claims) => {
-                    return Ok(json_response!({
-                        "message": "Access to protected resource granted",
-                        "user_id": claims.sub
-                    }));
-                }
-                Err(_) => {
-                    return Err(Error::Unauthorized("Invalid token".to_string()));
-                }
-            }
-        }
+// raw Request here, so the state comes out by hand
+async fn protected_handler(mut req: Request) -> Result<Response> {
+    let State(state): State<Arc<AppState>> = State::from_request(&mut req).await?;
+
+    let token = req
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "))
+        .ok_or_else(|| Error::Unauthorized("Missing or invalid authorization header".to_string()))?;
+
+    match state.jwt_manager.verify(token) {
+        Ok(claims) => Ok(toxi::json_response!({
+            "message": "Access to protected resource granted",
+            "user_id": claims.sub
+        })),
+        Err(_) => Err(Error::Unauthorized("Invalid token".to_string())),
     }
-    
-    Err(Error::Unauthorized("Missing or invalid authorization header".to_string()))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let jwt_manager = JwtManager::new("your-super-secret-key-change-in-production".to_string());
+    let secret = std::env::var("JWT_SECRET")
+        .map_err(|_| Error::InternalServerError("JWT_SECRET is not set".to_string()))?;
+
     let app_state = Arc::new(AppState {
-        jwt_manager,
-        users: Arc::new(Mutex::new(HashMap::new())),
+        jwt_manager: JwtManager::new(secret),
+        users: Mutex::new(HashMap::new()),
     });
-    
+
     let mut router = Router::new();
+    router.with_state(app_state);
     router.post("/register", register_handler);
     router.post("/login", login_handler);
     router.get("/protected", protected_handler);
-    
-    let router = router.with_state(app_state);
-    
-    Server::new(router)
-        .listen("127.0.0.1:3000".parse().unwrap())
-        .await
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }
 ```
 
 ## Security Best Practices
 
-1. **Use strong secrets** for JWT signing and session management
-2. **Implement proper rate limiting** to prevent brute-force attacks
+1. **Use strong secrets** for JWT signing, read from the environment
+2. **Implement proper rate limiting** on login and 2FA routes to prevent brute-force attacks
 3. **Use HTTPS in production** to encrypt all authentication data
-4. **Hash passwords** with bcrypt or Argon2
+4. **Hash passwords** with Argon2 (`hash_password` does this)
 5. **Validate and sanitize** all user inputs
 6. **Implement proper session timeout** and cleanup mechanisms
 7. **Use secure cookie settings** (HttpOnly, Secure, SameSite)
 8. **Regularly rotate** secrets and API keys
 9. **Log authentication attempts** for security monitoring
-10. **Implement multi-factor authentication** for sensitive operations
+10. **Implement multi-factor authentication** for sensitive operations: `toxi::auth::security::two_factor` has TOTP, and its `TotpGuard` throttles attempts and refuses a code that was already used in its time step. `two_factor::enable` and `get_secret` store the secret sealed with a `TotpCipher`, so keep that key outside the database
