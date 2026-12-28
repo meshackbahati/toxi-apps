@@ -28,14 +28,16 @@ toxi-auth = "4.0"
 
 Replace `oxidite::` with `toxi::` in all `use` statements:
 
-```rust
-// Before
+```rust,ignore
+// Oxidite 2.x code, shown for comparison.
 use oxidite::prelude::*;
 use oxidite::oxidite_core::Response;
+```
 
+```rust
 // After
 use toxi::prelude::*;
-use toxi::toxi_core::Response;
+use toxi::core::Response; // or just toxi::Response
 ```
 
 ## Crate names
@@ -65,17 +67,17 @@ use toxi::toxi_core::Response;
 
 ## Environment variables
 
-Rename all `OXIDITE_*` environment variables to `TOXI_*`:
+`OXIDITE_ENV` becomes `TOXI_ENV`. The other settings are read from unprefixed variables:
 
 | Before | After |
 |---|---|
-| `OXIDITE_ENV` | `TOXI_ENV` |
-| `OXIDITE_DATABASE_URL` | `TOXI_DATABASE_URL` |
-| `OXIDITE_JWT_SECRET` | `TOXI_JWT_SECRET` |
-| `OXIDITE_REDIS_URL` | `TOXI_REDIS_URL` |
-| `OXIDITE_STORAGE_BACKEND` | `TOXI_STORAGE_BACKEND` |
-| `OXIDITE_LOG_LEVEL` | `TOXI_LOG_LEVEL` |
-| `OXIDITE_CONFIG` | `TOXI_CONFIG` |
+| `OXIDITE_ENV` | `TOXI_ENV` (unset means production) |
+| `OXIDITE_DATABASE_URL` | `DATABASE_URL` |
+| `OXIDITE_JWT_SECRET` | `JWT_SECRET` |
+| `OXIDITE_REDIS_URL` | `REDIS_URL` |
+| `OXIDITE_STORAGE_BACKEND` | none; pick the storage backend in code |
+| `OXIDITE_LOG_LEVEL` | none; the logger you install reads its own variable, such as `RUST_LOG` |
+| `OXIDITE_CONFIG` | none; `Config::load_from(path)` reads a file other than `toxi.toml` |
 
 ## Config files
 
@@ -114,7 +116,7 @@ toxi = "4.0"
 
 ## What hasn't changed
 
-- The API for routing, handlers, extractors, middleware, and ORM operations is the same.
+- The rename itself changed no APIs: routing, handlers, extractors, middleware and ORM operations kept their 2.x shape. Later releases did change them; see [Upgrading to 4.0](upgrading-to-4.md).
 - `TemplateContext`, `Application`, `Router`, `Request`, `Response`, and other core types work identically.
 - The CLI commands (`new`, `generate`, `migrate`, `dev`, `build`) have the same flags and behaviour.
 - The config file format (`toxi.toml`) is the same as the old `oxidite.toml`.
