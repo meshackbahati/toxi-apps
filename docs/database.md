@@ -1,75 +1,89 @@
 # Database ORM
 
-Toxi provides a comprehensive database ORM (Object-Relational Mapping) system that makes it easy to work with databases in Rust applications.
+Toxi provides a database ORM (Object-Relational Mapping) system that makes it easy to work with databases in Rust applications.
 
 ## Overview
 
 The database module provides:
 
-- Multi-database support (PostgreSQL, MySQL, SQLite)
+- Multi-database support (PostgreSQL, MySQL, SQLite), with `?` placeholders rewritten per backend
 - Connection pooling
 - Model derive macro
 - Migrations
 - Soft deletes and timestamps
 - Validation
-- Relationships (planned)
+- Relationships (`has_many`, `has_one`, `belongs_to`)
 
 ## Installation
 
-Add the database feature to your `Cargo.toml`:
+`database` is in the default feature set. A model derives sqlx's `FromRow`
+next to `Model`, so `sqlx` is a direct dependency too:
 
 ```toml
 [dependencies]
 toxi = { version = "4", features = ["database"] }
+sqlx = { version = "0.8", default-features = false, features = ["derive"] }
 ```
 
 ## Database Connection
 
 ### Connecting to a Database
 
-```rust
+```rust,no_run
 use toxi::db::DbPool;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Connect to PostgreSQL
     let db = DbPool::connect("postgresql://username:password@localhost/database").await?;
-  
+
     // Connect to MySQL
     let db = DbPool::connect("mysql://username:password@localhost/database").await?;
-  
+
     // Connect to SQLite
     let db = DbPool::connect("sqlite:my_database.db").await?;
-  
+
     Ok(())
 }
 ```
 
+Read the URL from the environment (`DATABASE_URL`) rather than writing
+credentials into the code.
+
 ### Connection Pool Options
 
-```rust
-use toxi::db::{DbPool, PoolOptions};
+```rust,no_run
 use std::time::Duration;
+use toxi::db::{DbPool, PoolOptions};
 
-let options = PoolOptions {
-    max_connections: 20,
-    min_connections: 2,
-    connect_timeout: Duration::from_secs(30),
-    idle_timeout: Some(Duration::from_secs(600)),
-};
+async fn connect() -> toxi::db::Result<DbPool> {
+    let options = PoolOptions {
+        max_connections: 20, // the total for this pool
+        min_connections: 2,
+        connect_timeout: Duration::from_secs(30),
+        idle_timeout: Some(Duration::from_secs(600)),
+        ..PoolOptions::default()
+    };
 
-let db = DbPool::connect_with_options("sqlite:my_database.db", options).await?;
+    DbPool::connect_with_options("sqlite:my_database.db", options).await
+}
 ```
+
+`max_connections` is the total the pool will ever open against the server
+(the default is 10). `PoolOptions::default().with_retries(3, delay)` retries a
+failed first connection.
 
 ## Model Definition
 
-Define database models using the `#[derive(Model)]` macro:
+Define database models using the `#[derive(Model)]` macro together with
+sqlx's `#[derive(FromRow)]`, which reads a row into the struct:
 
 ```rust
-use toxi::db::{Model, Database};
-use serde::{Deserialize, Serialize};
+use toxi::prelude::*;
+use sqlx::FromRow;
 
-#[derive(Model, Serialize, Deserialize, Clone)]
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -79,6 +93,11 @@ pub struct User {
 }
 ```
 
+The model needs an `id` field (`i64`, `Uuid` or `String`, or name another one
+with `#[model(primary_key = "...")]`). Without `#[model(table = "...")]` the
+table is the struct name lowercased plus `s`. The derive adds a `columns`
+module next to the struct, so keep each model in its own module.
+
 ### Model Attributes
 
 #### Timestamp Fields
@@ -86,7 +105,11 @@ pub struct User {
 Models can include automatic timestamp fields:
 
 ```rust
-#[derive(Model, Serialize, Deserialize, Clone)]
+use toxi::prelude::*;
+use sqlx::FromRow;
+
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "posts")]
 pub struct Post {
     pub id: i64,
     pub title: String,
@@ -96,12 +119,18 @@ pub struct Post {
 }
 ```
 
+An `i64` timestamp holds Unix seconds; `chrono::DateTime<Utc>` works too.
+
 #### Soft Deletes
 
 To enable soft deletes, include a `deleted_at` field:
 
 ```rust
-#[derive(Model, Serialize, Deserialize, Clone)]
+use toxi::prelude::*;
+use sqlx::FromRow;
+
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -112,36 +141,39 @@ pub struct User {
 }
 ```
 
-With soft deletes enabled, the `delete()` method will set the `deleted_at` field instead of removing the record from the database. The `find()` and `all()` methods will automatically exclude soft-deleted records.
+With soft deletes enabled, the `delete()` method will set the `deleted_at` field instead of removing the record from the database. The `find()` and `all()` methods, and `User::query()`, will automatically exclude soft-deleted records (`User::query().with_deleted()` includes them). `restore()` clears `deleted_at` again.
 
 #### Field Validation
 
-Models support expressive validation rules via the `#[validate(...)]` attribute. Toxi will automatically generate a `validate(&self, db: &DbPool)` method for you.
+Models support validation rules via the `#[validate(...)]` attribute. Toxi will automatically generate a `validate(&self, db)` method for you.
 
 ```rust
-#[derive(Model, Serialize, Deserialize, Clone)]
+use toxi::prelude::*;
+use sqlx::FromRow;
+
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
 #[model(table = "users")]
 pub struct User {
     pub id: i64,
-  
+
     // String length validation
     #[validate(length(min = 3, max = 50))]
     pub name: String,
-  
+
     // Email format and database uniqueness validation
     #[validate(email, unique(table = "users", column = "email"))]
     pub email: String,
-  
+
     // Numeric range validation
     #[validate(range(min = 18, max = 120))]
     pub age: i64,
-  
+
     // URL format validation
     #[validate(url)]
     pub website: String,
-  
+
     // Regex and custom function validation
-    #[validate(regex("^[a-zA-Z0-9]+$"), custom("check_username_blacklist"))]
+    #[validate(regex = "^[a-zA-Z0-9]+$", custom = "check_username_blacklist")]
     pub username: String,
 
     pub created_at: i64,
@@ -160,42 +192,83 @@ impl User {
 }
 ```
 
-To run these validations, use the `save_checked` method instead of `save`:
+To run these validations, use `save_checked` (or `save`) rather than
+`create` or `update`, which do not validate:
 
-```rust
-let mut user = User { /* ... */ };
+```rust,no_run
+use toxi::prelude::*;
+use sqlx::FromRow;
 
-// Returns OrmError::Validation("...") if rules fail
-user.save_checked(&db).await?;
+#[derive(Model, FromRow)]
+#[model(table = "users")]
+pub struct User {
+    pub id: i64,
+    #[validate(email)]
+    pub email: String,
+}
+
+async fn register(db: &DbPool) -> std::result::Result<(), String> {
+    let mut user = User { id: 0, email: "not-an-email".to_string() };
+
+    // Returns OrmError::Validation("...") if rules fail
+    match user.save_checked(db).await {
+        Ok(()) => Ok(()),
+        Err(OrmError::Validation(msg)) => Err(msg),
+        Err(other) => Err(other.to_string()),
+    }
+}
 ```
 
 ## Model Operations
 
-### Create
+The examples in this section use this model:
 
 ```rust
-use toxi::db::Database;
+use toxi::prelude::*;
+use sqlx::FromRow;
 
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
+pub struct User {
+    pub id: i64,
+    pub name: String,
+    pub email: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+```
+
+### Create
+
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 async fn create_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     let mut user = User {
-        id: 0,  // Will be set by the database
+        id: 0,
         name: "John Doe".to_string(),
         email: "john@example.com".to_string(),
         created_at: 0,  // Will be set automatically
         updated_at: 0,  // Will be set automatically
     };
-  
+
     // Create the user in the database
     user.create(db).await?;
-  
-    println!("Created user with ID: {}", user.id);
+
+    // `create` does not read the generated id back, so `user.id` is still 0;
+    // look the row up again if you need it
+    println!("Created user {}", user.email);
     Ok(())
 }
 ```
 
 ### Read
 
-```rust
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 // Find by ID
 async fn find_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(user) = User::find(db, 1).await? {
@@ -212,18 +285,32 @@ async fn find_all_users(db: &impl Database) -> Result<(), Box<dyn std::error::Er
     println!("Found {} users", users.len());
     Ok(())
 }
+
+// Filtered, with bound values
+async fn find_by_email(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
+    let users = User::query()
+        .filter_eq("email", "john@example.com")
+        .order_by("id", SortDirection::Asc)
+        .fetch_all(db)
+        .await?;
+    println!("Found {} users", users.len());
+    Ok(())
+}
 ```
 
 ### Update
 
-```rust
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 async fn update_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
-    let mut user = User::find(db, 1).await?.unwrap();
+    let mut user = User::find_or_fail(db, 1).await?;
     user.name = "Jane Doe".to_string();
-  
+
     // Update the user in the database
     user.update(db).await?;
-  
+
     println!("Updated user: {}", user.name);
     Ok(())
 }
@@ -231,21 +318,24 @@ async fn update_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error
 
 ### Delete
 
-```rust
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 // Soft delete (if enabled) or hard delete
 async fn delete_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
-    let user = User::find(db, 1).await?.unwrap();
+    let user = User::find_or_fail(db, 1).await?;
     user.delete(db).await?;
-  
+
     println!("User deleted");
     Ok(())
 }
 
 // Hard delete regardless of soft delete setting
 async fn force_delete_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
-    let user = User::find(db, 1).await?.unwrap();
+    let user = User::find_or_fail(db, 1).await?;
     user.force_delete(db).await?;
-  
+
     println!("User permanently deleted");
     Ok(())
 }
@@ -253,7 +343,10 @@ async fn force_delete_user(db: &impl Database) -> Result<(), Box<dyn std::error:
 
 ### Save (Create or Update)
 
-```rust
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 async fn save_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     let mut user = User::find(db, 1).await?.unwrap_or_else(|| User {
         id: 0,
@@ -262,104 +355,160 @@ async fn save_user(db: &impl Database) -> Result<(), Box<dyn std::error::Error>>
         created_at: 0,
         updated_at: 0,
     });
-  
+
     user.name = "Updated Name".to_string();
-  
-    // This will either create or update based on the implementation
+
+    // create when id is 0, update otherwise; runs validate() first
     user.save(db).await?;
-  
+
     Ok(())
 }
 ```
 
 ## Relationships
 
-Toxi provides a fluent ActiveRecord-style syntax for defining relationships between models. 
-Using the `has_many`, `has_one`, and `belongs_to` attributes, the framework will automatically generate asynchronous lazy-loading accessor methods for your models.
+Toxi provides an ActiveRecord-style syntax for defining relationships between models.
+Using the `has_many`, `has_one`, and `belongs_to` attributes, the framework will automatically generate asynchronous lazy-loading accessor methods for your models, plus `eager_load_<name>` functions that load the relation for many parents in one query.
 
 ```rust
-use toxi::prelude::*;
+mod user {
+    use toxi::prelude::*;
+    use sqlx::FromRow;
+    use crate::{post::Post, profile::Profile};
 
-#[derive(Model, Clone, Serialize, Deserialize)]
-#[has_many(model = "Post", foreign_key = "user_id", name = "posts")]
-#[has_one(model = "Profile", foreign_key = "user_id", name = "profile")]
-pub struct User {
-    pub id: i64,
-    pub name: String,
+    #[derive(Model, FromRow, Clone, Serialize, Deserialize)]
+    #[model(table = "users")]
+    #[has_many(model = "Post", foreign_key = "user_id", name = "posts")]
+    #[has_one(model = "Profile", foreign_key = "user_id", name = "profile")]
+    pub struct User {
+        pub id: i64,
+        pub name: String,
+    }
 }
 
-#[derive(Model, Clone, Serialize, Deserialize)]
-#[belongs_to(model = "User", foreign_key = "user_id", name = "user")]
-pub struct Post {
-    pub id: i64,
-    pub user_id: i64,
-    pub title: String,
+mod post {
+    use toxi::prelude::*;
+    use sqlx::FromRow;
+    use crate::user::User;
+
+    #[derive(Model, FromRow, Clone, Serialize, Deserialize)]
+    #[model(table = "posts")]
+    #[belongs_to(model = "User", foreign_key = "user_id", name = "user")]
+    pub struct Post {
+        pub id: i64,
+        pub user_id: i64,
+        pub title: String,
+    }
 }
+
+mod profile {
+    use toxi::prelude::*;
+    use sqlx::FromRow;
+
+    #[derive(Model, FromRow, Clone, Serialize, Deserialize)]
+    #[model(table = "profiles")]
+    pub struct Profile {
+        pub id: i64,
+        pub user_id: i64,
+        pub bio: String,
+    }
+}
+# fn main() {}
 ```
+
+Each model sits in its own module because the derive adds a `columns`
+module beside every model. Relations key on `i64` ids.
 
 ### Accessing Relationships
 
 Once defined, you can fetch related models asynchronously by passing a database reference:
 
-```rust
-async fn fetch_user_data(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
-    let user = User::find(db, 1).await?.unwrap();
-    
+```rust,no_run
+# mod user { use toxi::prelude::*; use crate::{post::Post, profile::Profile};
+#   #[derive(Model, sqlx::FromRow, Clone)] #[model(table = "users")]
+#   #[has_many(model = "Post", foreign_key = "user_id", name = "posts")]
+#   #[has_one(model = "Profile", foreign_key = "user_id", name = "profile")]
+#   pub struct User { pub id: i64, pub name: String } }
+# mod post { use toxi::prelude::*; use crate::user::User;
+#   #[derive(Model, sqlx::FromRow, Clone)] #[model(table = "posts")]
+#   #[belongs_to(model = "User", foreign_key = "user_id", name = "user")]
+#   pub struct Post { pub id: i64, pub user_id: i64, pub title: String } }
+# mod profile { use toxi::prelude::*;
+#   #[derive(Model, sqlx::FromRow, Clone)] #[model(table = "profiles")]
+#   pub struct Profile { pub id: i64, pub user_id: i64, pub bio: String } }
+# use toxi::prelude::*;
+# use user::User; use post::Post;
+# fn main() {}
+async fn fetch_user_data(db: &DbPool) -> Result<(), Box<dyn std::error::Error>> {
+    let user = User::find_or_fail(db, 1).await?;
+
     // Fetch all posts belonging to the user (Has Many)
     let posts: Vec<Post> = user.posts(db).await?;
     println!("User has {} posts", posts.len());
-    
+
     // Fetch the user's profile (Has One)
     if let Some(profile) = user.profile(db).await? {
         println!("Profile Bio: {}", profile.bio);
     }
-    
+
     // Fetch the post's author (Belongs To)
     if let Some(post) = posts.first() {
-        let author = post.user(db).await?.unwrap();
-        println!("Author name: {}", author.name);
+        if let Some(author) = post.user(db).await? {
+            println!("Author name: {}", author.name);
+        }
     }
-    
+
     Ok(())
 }
 ```
 
 ## Raw Queries
 
-For more complex operations, you can execute raw SQL queries:
+For more complex operations, you can execute raw SQL. Build statements with
+`toxi::db::query`, which binds values and rewrites `?` placeholders for the
+backend you are connected to:
 
-```rust
-use toxi::db::Database;
+```rust,no_run
+use toxi::prelude::*;
 
 async fn custom_query(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     // Execute a query that doesn't return results
-    let rows_affected = db.execute("UPDATE users SET name = 'Anonymous' WHERE email IS NULL").await?;
+    let rows_affected = db
+        .execute_sql(toxi::db::query("UPDATE users SET name = ? WHERE email IS NULL").bind("Anonymous"))
+        .await?;
     println!("Updated {} rows", rows_affected);
-  
+
     // Query multiple rows
-    let rows = db.query("SELECT id, name, email FROM users WHERE active = 1").await?;
+    let rows = db
+        .fetch_all_sql(toxi::db::query("SELECT id, name, email FROM users WHERE active = ?").bind(1_i64))
+        .await?;
     for row in rows {
         let id: i64 = row.try_get("id")?;
         let name: String = row.try_get("name")?;
         let email: String = row.try_get("email")?;
-      
+
         println!("User {}: {} ({})", id, name, email);
     }
-  
+
     Ok(())
 }
 ```
 
+`db.execute(sql)` and `db.query(sql)` take a plain string with nothing bound;
+keep them for fixed SQL such as DDL, never for user input.
+
 ## Transactions
 
-Toxi supports database transactions:
+Toxi supports database transactions. A `DbTransaction` implements `Database`,
+so models and queries run on it the same way:
 
-```rust
-use toxi::db::{Database, DbTransaction};
-
+```rust,no_run
+# use toxi::prelude::*;
+# #[derive(Model, sqlx::FromRow)] #[model(table = "users")]
+# pub struct User { pub id: i64, pub name: String, pub email: String, pub created_at: i64, pub updated_at: i64 }
 async fn transaction_example(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     let tx = db.begin_transaction().await?;
-  
+
     // Perform operations within the transaction
     let mut user = User {
         id: 0,
@@ -368,12 +517,12 @@ async fn transaction_example(db: &impl Database) -> Result<(), Box<dyn std::erro
         created_at: 0,
         updated_at: 0,
     };
-  
+
     user.create(&tx).await?;
-  
+
     // If everything succeeds, commit the transaction
     tx.commit().await?;
-  
+
     println!("Transaction committed successfully");
     Ok(())
 }
@@ -381,7 +530,7 @@ async fn transaction_example(db: &impl Database) -> Result<(), Box<dyn std::erro
 // Example with rollback on error
 async fn transaction_with_rollback(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
     let tx = db.begin_transaction().await?;
-  
+
     // Perform operations
     let mut user = User {
         id: 0,
@@ -390,9 +539,9 @@ async fn transaction_with_rollback(db: &impl Database) -> Result<(), Box<dyn std
         created_at: 0,
         updated_at: 0,
     };
-  
+
     user.create(&tx).await?;
-  
+
     // Simulate an error condition
     if user.name == "Test User" {
         // Rollback the transaction
@@ -400,7 +549,7 @@ async fn transaction_with_rollback(db: &impl Database) -> Result<(), Box<dyn std
         println!("Transaction rolled back");
         return Ok(());
     }
-  
+
     // If no error, commit
     tx.commit().await?;
     println!("Transaction committed");
@@ -408,16 +557,24 @@ async fn transaction_with_rollback(db: &impl Database) -> Result<(), Box<dyn std
 }
 ```
 
+`DbPool::with_transaction(|tx| async move { ... })` commits on `Ok` and rolls
+back on `Err` for you.
+
 ## Migrations
 
-Toxi provides a migration system to manage database schema changes:
+Toxi provides a migration system to manage database schema changes. Migrations
+are SQL files in a directory (the CLI runs them with `toxi migrate`):
 
-```rust
-use toxi::db::{Migration, MigrationManager};
+```rust,no_run
+use toxi::prelude::*;
+use toxi::db::MigrationManager;
 
 // Run all pending migrations
 async fn run_migrations(db: &impl Database) -> Result<(), Box<dyn std::error::Error>> {
-    MigrationManager::run_pending_migrations(db).await?;
+    let applied = MigrationManager::new("migrations")
+        .apply_pending_migrations(db)
+        .await?;
+    println!("applied {} migrations", applied.len());
     Ok(())
 }
 ```
@@ -426,13 +583,13 @@ async fn run_migrations(db: &impl Database) -> Result<(), Box<dyn std::error::Er
 
 Here's a complete example showing how to use the database functionality:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi::db::{Model, Database, DbPool};
-use serde::{Deserialize, Serialize};
+use sqlx::FromRow;
 use std::sync::Arc;
 
-#[derive(Model, Serialize, Deserialize, Clone)]
+#[derive(Model, FromRow, Serialize, Deserialize, Clone)]
+#[model(table = "users")]
 pub struct User {
     pub id: i64,
     pub name: String,
@@ -442,14 +599,23 @@ pub struct User {
     pub deleted_at: Option<i64>,  // Enable soft deletes
 }
 
-#[derive(Clone)]
+#[derive(Deserialize)]
+struct NewUser {
+    name: String,
+    email: String,
+}
+
 struct AppState {
     db: DbPool,
 }
 
+fn db_error(e: impl std::fmt::Display) -> Error {
+    Error::InternalServerError(e.to_string())
+}
+
 async fn create_user_handler(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<User>
+    Json(payload): Json<NewUser>,
 ) -> Result<Response> {
     let mut user = User {
         id: 0,
@@ -459,48 +625,49 @@ async fn create_user_handler(
         updated_at: 0,
         deleted_at: None,
     };
-  
-    user.create(&state.db).await
-        .map_err(|e| Error::Server(e.to_string()))?;
-  
-    Ok(json_response!(user))
+
+    user.create(&state.db).await.map_err(db_error)?;
+
+    Ok(Response::json(&user).with_status(StatusCode::CREATED))
 }
 
 async fn get_user_handler(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<serde_json::Value>
+    Path(id): Path<i64>,
 ) -> Result<Response> {
-    let id = params["id"].as_i64().unwrap_or(0);
-  
     match User::find(&state.db, id).await {
-        Ok(Some(user)) => Ok(json_response!(user)),
-        Ok(None) => Err(Error::NotFound),
-        Err(e) => Err(Error::Server(e.to_string())),
+        Ok(Some(user)) => Ok(Response::json(&user)),
+        Ok(None) => Err(Error::NotFound(format!("user {id}"))),
+        Err(e) => Err(db_error(e)),
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let db = DbPool::connect("sqlite::memory:").await?;
-  
+    let db = DbPool::connect("sqlite::memory:").await.map_err(db_error)?;
+    db.execute(
+        "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+         email TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+         deleted_at INTEGER)",
+    )
+    .await
+    .map_err(db_error)?;
+
     let state = Arc::new(AppState { db });
-  
+
     let mut router = Router::new();
+    router.with_state(state);
     router.post("/users", create_user_handler);
     router.get("/users/:id", get_user_handler);
-  
-    let router = router.with_state(state);
-  
-    Server::new(router)
-        .listen("127.0.0.1:3000".parse().unwrap())
-        .await
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }
 ```
 
 ## Best Practices
 
 1. **Always use connection pooling** in production applications
-2. **Validate input data** before saving to the database
+2. **Validate input data** before saving to the database (`save_checked`)
 3. **Use transactions** for operations that need to be atomic
 4. **Handle errors appropriately** and provide meaningful error messages
 5. **Use migrations** to manage database schema changes
