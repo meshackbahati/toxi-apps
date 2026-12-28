@@ -10,13 +10,13 @@ mdbook build docs/book
 
 2. Convert to PDF using your preferred engine.
 
-Example with `wkhtmltopdf`:
+mdBook writes every chapter, in order, to one page at `docs/book/book/print.html`. Convert that page. Example with `wkhtmltopdf`:
 
 ```bash
-wkhtmltopdf docs/book/book/index.html Toxi-Complete-Handbook.pdf
+wkhtmltopdf docs/book/book/print.html Toxi-Complete-Handbook.pdf
 ```
 
-For full-book output quality, use print styles and combine chapters in order.
+Or open `print.html` in a browser and print to PDF; the page carries mdBook's print styles.
 
 ## Notes for very large manuals
 
