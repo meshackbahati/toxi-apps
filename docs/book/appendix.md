@@ -6,24 +6,24 @@ This appendix contains common patterns, recipes, and solutions to frequently enc
 
 ### Extracting Multiple Types of Data from One Request
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::Deserialize;
+use toxi::json_response;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SearchParams {
     q: String,
     page: Option<u32>,
     limit: Option<u32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SearchPayload {
     query: String,
     filters: Option<serde_json::Value>,
 }
 
-// Handler that extracts path, query, and JSON body
+// Path, query and JSON body in one handler; only one extractor may read the body
 async fn advanced_search(
     Path(category): Path<String>,
     Query(params): Query<SearchParams>,
@@ -40,22 +40,22 @@ async fn advanced_search(
 
 ### Working with Cookies
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
 async fn handle_cookies(cookies: Cookies) -> Result<Response> {
     let session_id = cookies.get("session_id");
-    let theme = cookies.get("theme").unwrap_or("light");
-    
+    let theme = cookies.get("theme").map(String::as_str).unwrap_or("light");
+
     let mut response_data = json!({
         "theme": theme,
         "has_session": session_id.is_some()
     });
-    
+
     if let Some(sid) = session_id {
         response_data["session_id"] = serde_json::Value::String(sid.to_string());
     }
-    
+
     Ok(Response::json(response_data))
 }
 ```
@@ -64,17 +64,18 @@ async fn handle_cookies(cookies: Cookies) -> Result<Response> {
 
 ### Conditional Responses
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 
 async fn conditional_response(query: Query<serde_json::Value>) -> Result<Response> {
     let format = query.0.get("format")
         .and_then(|v| v.as_str())
         .unwrap_or("json");
-    
+
     match format {
-        "html" => Ok(Response::html("<h1>HTML Response</h1>".to_string())),
-        "text" => Ok(Response::text("Text Response".to_string())),
+        "html" => Ok(Response::html("<h1>HTML Response</h1>")),
+        "text" => Ok(Response::text("Text Response")),
         _ => Ok(json_response!({ "message": "JSON Response" })),
     }
 }
@@ -82,35 +83,26 @@ async fn conditional_response(query: Query<serde_json::Value>) -> Result<Respons
 
 ### Streaming Large Data
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use futures::stream::{self, StreamExt};
-use http_body_util::StreamBody;
-use hyper::body::Frame;
+use futures::stream;
 use bytes::Bytes;
 
 async fn stream_large_data(_req: Request) -> Result<Response> {
-    // Create a stream of data chunks
+    // a stream of data chunks
     let chunks = vec![
         "data-chunk-1",
-        "data-chunk-2", 
+        "data-chunk-2",
         "data-chunk-3",
         "data-chunk-4",
     ];
-    
+
     let stream = stream::iter(chunks.into_iter().map(|chunk| {
-        Ok::<_, hyper::Error>(Frame::data(Bytes::from(chunk)))
+        Ok::<_, std::convert::Infallible>(Bytes::from(chunk))
     }));
-    
-    let body = StreamBody::new(stream);
-    
-    let response = hyper::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(hyper::header::CONTENT_TYPE, "text/plain")
-        .body(body.boxed())
-        .map_err(|e| Error::InternalServerError(e.to_string()))?;
-    
-    Ok(response)
+
+    // sent as it is produced, nothing buffered
+    Ok(Response::stream("text/plain", Body::from_stream(stream)))
 }
 ```
 
@@ -118,39 +110,42 @@ async fn stream_large_data(_req: Request) -> Result<Response> {
 
 ### Custom Error Responses
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 
 // Create a custom error response
-fn custom_error_response(message: &str, status: u16) -> Response {
+fn custom_error_response(message: &str, status: StatusCode) -> Response {
     json_response!({
         "error": message,
-        "status": status
+        "status": status.as_u16()
     })
+    .with_status(status)
 }
 
 async fn custom_error_handler(_req: Request) -> Result<Response> {
-    // Simulate a validation error
+    // pretend validation failed
     let is_valid = false;
-    
+
     if !is_valid {
-        let error_response = custom_error_response("Validation failed", 422);
+        let error_response = custom_error_response("Validation failed", StatusCode::UNPROCESSABLE_ENTITY);
         return Ok(error_response);
     }
-    
+
     Ok(json_response!({ "status": "success" }))
 }
 ```
 
 ### Error Recovery Pattern
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 
 async fn recoverable_operation(_req: Request) -> Result<Response> {
     // Attempt operation that might fail
     let result = some_risky_operation().await;
-    
+
     match result {
         Ok(data) => Ok(Response::json(data)),
         Err(_) => {
@@ -177,33 +172,50 @@ fn get_cached_data() -> serde_json::Value {
 
 ### Authentication Middleware
 
-```rust,ignore
+```rust
+use std::future::Future;
+use std::pin::Pin;
 use toxi::prelude::*;
+use toxi::json_response;
+use toxi::router::Endpoint;
 
-async fn auth_middleware(req: Request, next: Next) -> Result<Response> {
-    // Check for auth token in headers
-    let auth_header = req.headers().get("authorization")
-        .and_then(|hv| hv.to_str().ok());
-    
-    match auth_header {
-        Some(token) if token.starts_with("Bearer ") => {
-            // Validate token (simplified)
-            let token = token.trim_start_matches("Bearer ");
-            if validate_token(token) {
-                // Add user info to request extensions
-                let mut req = req;
-                req.extensions_mut().insert(CurrentUser { id: 1, role: "user".to_string() });
-                next.run(req).await
-            } else {
-                Err(Error::Unauthorized("Invalid token".to_string()))
+type BoxFut = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+struct RequireAuth<S>(S);
+
+impl<S: Endpoint> Endpoint for RequireAuth<S> {
+    fn call(&self, mut req: Request) -> BoxFut {
+        // auth token from the headers
+        let auth_header = req.headers().get("authorization")
+            .and_then(|hv| hv.to_str().ok());
+
+        match auth_header {
+            Some(token) if token.starts_with("Bearer ") => {
+                let token = token.trim_start_matches("Bearer ");
+                if validate_token(token) {
+                    // hand the user to the handler
+                    req.extensions_mut().insert(CurrentUser { id: 1, role: "user".to_string() });
+                    self.0.call(req)
+                } else {
+                    Box::pin(async { Err(Error::Unauthorized("Invalid token".to_string())) })
+                }
             }
+            _ => Box::pin(async { Err(Error::Unauthorized("Missing or invalid token".to_string())) }),
         }
-        _ => Err(Error::Unauthorized("Missing or invalid token".to_string()))
+    }
+}
+
+struct RequireAuthLayer;
+
+impl<S> tower::Layer<S> for RequireAuthLayer {
+    type Service = RequireAuth<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        RequireAuth(inner)
     }
 }
 
 fn validate_token(_token: &str) -> bool {
-    // In a real app, validate against your auth system
+    // check against your auth system
     true
 }
 
@@ -213,6 +225,16 @@ struct CurrentUser {
     role: String,
 }
 
+// lets a handler take CurrentUser as an argument
+impl FromRequest for CurrentUser {
+    async fn from_request(req: &mut Request) -> Result<Self> {
+        req.extensions()
+            .get::<CurrentUser>()
+            .cloned()
+            .ok_or_else(|| Error::Unauthorized("Not signed in".to_string()))
+    }
+}
+
 async fn protected_route(user: CurrentUser) -> Result<Response> {
     Ok(json_response!({
         "message": "Access granted",
@@ -220,15 +242,18 @@ async fn protected_route(user: CurrentUser) -> Result<Response> {
         "role": user.role
     }))
 }
+
+let mut router = Router::new().layer(RequireAuthLayer);
+router.get("/me", protected_route);
 ```
 
 ## Database Patterns
 
 ### Repository Pattern
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::Deserialize;
+use toxi::json_response;
 
 // Simplified repository pattern
 struct UserRepository;
@@ -246,8 +271,8 @@ impl UserRepository {
             Ok(None)
         }
     }
-    
-    async fn find_all(&self, limit: u32, offset: u32) -> Result<Vec<User>, Error> {
+
+    async fn find_all(&self, _limit: u32, _offset: u32) -> Result<Vec<User>, Error> {
         // In a real app, query your database
         Ok(vec![
             User {
@@ -277,7 +302,7 @@ async fn get_user(
 ) -> Result<Response> {
     match repo.find_by_id(user_id).await? {
         Some(user) => Ok(json_response!(user)),
-        None => Err(Error::NotFound),
+        None => Err(Error::NotFound(format!("No user {}", user_id))),
     }
 }
 
@@ -300,11 +325,11 @@ struct PageParams {
 
 ### Environment-Based Configuration
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::Deserialize;
+use toxi::json_response;
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct AppConfig {
     database_url: String,
     server_port: u16,
@@ -324,6 +349,7 @@ impl Default for AppConfig {
     }
 }
 
+// careful: this exposes database_url, keep it off public routes
 async fn config_endpoint(State(config): State<AppConfig>) -> Result<Response> {
     Ok(json_response!(config))
 }
@@ -333,47 +359,63 @@ async fn config_endpoint(State(config): State<AppConfig>) -> Result<Response> {
 
 ### Unit Testing Handlers
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# use toxi::json_response;
+# async fn home(_req: Request) -> Result<Response> { Ok(Response::html("<h1>Welcome to Toxi!</h1>")) }
+# async fn api_hello(_req: Request) -> Result<Response> { Ok(json_response!({"message": "Hello from API"})) }
+# /*
 #[cfg(test)]
+# */
 mod tests {
     use super::*;
-    use toxi_testing::TestClient;
-    use tokio;
+    use toxi_testing::{test_router, TestRequest, TestResponse};
 
+#   /*
     #[tokio::test]
-    async fn test_home_route() {
+#   */
+    pub async fn test_home_route() {
         let mut router = Router::new();
         router.get("/", home);
-        
-        let client = TestClient::new(router);
-        let response = client.get("/").send().await;
-        
-        assert_eq!(response.status(), 200);
-        let body = response.text().await;
-        assert!(body.contains("Welcome to Toxi!"));
+
+        let mut server = test_router(router);
+        let raw = server.call(TestRequest::get("/").build_toxi()).await.unwrap();
+        let response = TestResponse::from_toxi_response(raw).await;
+
+        response.assert_status(StatusCode::OK);
+        assert!(response.text().unwrap().contains("Welcome to Toxi!"));
     }
-    
+
+#   /*
     #[tokio::test]
-    async fn test_api_route() {
+#   */
+    pub async fn test_api_route() {
         let mut router = Router::new();
         router.get("/api/hello", api_hello);
-        
-        let client = TestClient::new(router);
-        let response = client.get("/api/hello").send().await;
-        
-        assert_eq!(response.status(), 200);
-        let json: serde_json::Value = response.json().await;
+
+        let mut server = test_router(router);
+        let raw = server.call(TestRequest::get("/api/hello").build_toxi()).await.unwrap();
+        let response = TestResponse::from_toxi_response(raw).await;
+
+        response.assert_status(StatusCode::OK);
+        let json: serde_json::Value = response.json().unwrap();
         assert_eq!(json["message"], "Hello from API");
     }
 }
+# #[tokio::main]
+# async fn main() {
+#     tests::test_home_route().await;
+#     tests::test_api_route().await;
+# }
 ```
 
 ## Performance Patterns
 
 ### Caching with Memoization
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -391,7 +433,7 @@ impl SimpleCache {
             ttl_seconds,
         }
     }
-    
+
     fn get(&self, key: &str) -> Option<serde_json::Value> {
         let data = self.data.lock().unwrap();
         if let Some((value, timestamp)) = data.get(key) {
@@ -399,7 +441,7 @@ impl SimpleCache {
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_secs();
-                
+
             if current_time - timestamp < self.ttl_seconds {
                 Some(value.clone())
             } else {
@@ -412,7 +454,7 @@ impl SimpleCache {
             None
         }
     }
-    
+
     fn set(&self, key: String, value: serde_json::Value) {
         let mut data = self.data.lock().unwrap();
         let timestamp = SystemTime::now()
@@ -421,7 +463,7 @@ impl SimpleCache {
             .as_secs();
         data.insert(key, (value, timestamp));
     }
-    
+
     fn remove(&self, key: &str) {
         let mut data = self.data.lock().unwrap();
         data.remove(key);
@@ -433,7 +475,7 @@ async fn cached_computation(
     Path(computation_type): Path<String>
 ) -> Result<Response> {
     let cache_key = format!("computation_{}", computation_type);
-    
+
     // Check cache first
     if let Some(cached_result) = cache.get(&cache_key) {
         return Ok(json_response!({
@@ -441,13 +483,13 @@ async fn cached_computation(
             "from_cache": true
         }));
     }
-    
+
     // Perform expensive computation
     let result = perform_expensive_computation(&computation_type).await;
-    
+
     // Cache the result
     cache.set(cache_key, result.clone());
-    
+
     Ok(json_response!({
         "result": result,
         "from_cache": false
@@ -465,7 +507,8 @@ async fn perform_expensive_computation(_input: &str) -> serde_json::Value {
 ### Blocking Operations in Async Context
 
 Don't do this:
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 // BAD: This blocks the async runtime
 async fn bad_handler(_req: Request) -> Result<Response> {
     let result = std::process::Command::new("slow_command").output().unwrap();
@@ -474,7 +517,8 @@ async fn bad_handler(_req: Request) -> Result<Response> {
 ```
 
 Do this instead:
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 // GOOD: Use spawn_blocking for CPU-intensive operations
 use tokio::task;
 
@@ -482,7 +526,7 @@ async fn good_handler(_req: Request) -> Result<Response> {
     let result = task::spawn_blocking(|| {
         std::process::Command::new("slow_command").output().unwrap()
     }).await.map_err(|e| Error::InternalServerError(e.to_string()))?;
-    
+
     Ok(Response::text(format!("{:?}", result)))
 }
 ```
@@ -490,7 +534,9 @@ async fn good_handler(_req: Request) -> Result<Response> {
 ### Improper Error Handling
 
 Don't do this:
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# async fn some_operation() -> std::result::Result<serde_json::Value, std::io::Error> { Ok(json!({})) }
 // BAD: Converting errors to strings loses context
 async fn bad_error_handling(_req: Request) -> Result<Response> {
     let data = some_operation().await.map_err(|e| Error::InternalServerError(e.to_string()))?;
@@ -499,7 +545,8 @@ async fn bad_error_handling(_req: Request) -> Result<Response> {
 ```
 
 Do this instead:
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 // GOOD: Preserve error types when possible
 async fn good_error_handling(_req: Request) -> Result<Response> {
     let data = some_operation().await?;
@@ -508,7 +555,7 @@ async fn good_error_handling(_req: Request) -> Result<Response> {
 
 async fn some_operation() -> Result<serde_json::Value, Error> {
     // Return specific error types that map to appropriate HTTP statuses
-    Err(Error::NotFound)
+    Err(Error::NotFound("No such record".to_string()))
 }
 ```
 
