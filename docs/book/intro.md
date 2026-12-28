@@ -26,11 +26,11 @@ Toxi is a batteries-included web framework for Rust. It wraps existing Rust libr
 
 ### Key Features
 
-- **Performance**: Built on hyper and tokio for native Rust speed
+- **HTTP server**: Runs on tokio, with Toxi's own HTTP/1.1 codec by default and hyper for HTTP/2
 - **ORM**: Convention-based with escape hatches to raw SQL when you need them
 - **CLI**: Scaffolding, migrations, dev server. Saves typing, doesn't save you from thinking
 - **Auth**: JWT, OAuth2, API keys, RBAC. You still need to configure them correctly
-- **Queues**: Background jobs with retry logic. Redis or in-memory
+- **Queues**: Background jobs with retry logic and cron schedules. Redis, Postgres or in-memory
 - **Templates**: Jinja2-style with inheritance. Server-side rendering
 - **WebSockets**: Real-time connections. You handle the message protocol
 
