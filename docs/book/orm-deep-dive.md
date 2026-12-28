@@ -10,8 +10,8 @@ A typical model uses:
 - optional `created_at: i64`, `updated_at: i64`
 - optional `deleted_at: Option<i64>` for soft deletes
 
-```rust,ignore
-use toxi_db::{Model, sqlx};
+```rust
+use toxi::db::Model;
 
 #[derive(Model, sqlx::FromRow)]
 #[model(table = "users")]
@@ -34,7 +34,7 @@ Use `ModelQuery` for common cases:
 - `paginate(Pagination)`
 - `with_deleted()` for soft-deleted records
 
-For advanced DB-specific behavior, use raw SQL with bound parameters.
+For advanced DB-specific behavior, use raw SQL with bound parameters: `toxi::db::query` with `execute_sql` / `fetch_all_sql`, or `sqlx::query_as` on `db.postgres_pool()` (and friends) for vendor SQL.
 
 ## Save Semantics
 
@@ -43,7 +43,7 @@ For advanced DB-specific behavior, use raw SQL with bound parameters.
 - `true` => `update`
 - `false` => `create`
 
-Derived models implement `is_persisted()` as `id > 0` by default. Override when needed.
+Derived models implement `is_persisted()` from the key type: `id > 0` for an `i64`, not nil for a `Uuid`, not empty for a `String`. Override when needed.
 
 ## Batch Operations
 
