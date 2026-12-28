@@ -7,7 +7,7 @@ description = "Compiles every example in docs/ and every file in examples/ so a 
 license = "Apache-2.0"
 
 [dependencies]
-toxi = { version = "4", features = ["full"] }
+toxi = { version = "4", features = ["full", "grpc", "lambda"] }
 toxi-core = "4.0"
 toxi-auth = "4.0"
 toxi-cache = "4.0"
@@ -35,6 +35,8 @@ futures = "0.3"
 http = "1"
 http-body-util = "0.1"
 hyper = "1"
+juniper = "0.15"
+prost = "0.13"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sqlx = { version = "0.8", default-features = false, features = ["any", "sqlite", "macros", "runtime-tokio"] }
