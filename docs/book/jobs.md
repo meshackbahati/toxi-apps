@@ -11,11 +11,72 @@ Background jobs are essential for:
 - Integrating with external services
 - Periodic maintenance tasks
 
+## A whole program
+
+The real shape of `toxi-queue`: a job is a serializable type with
+`perform(&self)` and an associated `fn name()`, it is enqueued wrapped in a
+`JobWrapper`, and a `Worker` that has the type registered runs it.
+
+```rust
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use toxi_queue::{job::JobWrapper, Job, JobResult, Queue, Worker};
+
+#[derive(Serialize, Deserialize)]
+struct SendEmail {
+    to: String,
+}
+
+#[async_trait::async_trait]
+impl Job for SendEmail {
+    async fn perform(&self) -> JobResult {
+        // send it
+        Ok(())
+    }
+
+    // a fixed name keeps queued jobs valid if the type moves
+    fn name() -> &'static str {
+        "send_email"
+    }
+}
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Arc::new(Queue::memory());
+let job = SendEmail { to: "user@example.com".into() };
+queue.enqueue(JobWrapper::new(&job)?).await?;
+
+// later, or with_cron("0 0 3 * * *".into())? for a recurring job
+queue.enqueue(JobWrapper::new(&job)?.with_delay(Duration::from_secs(3600))).await?;
+
+let handle = Worker::new(queue.clone())
+    .register::<SendEmail>()
+    .poll_interval(Duration::from_millis(20))
+    .spawn();
+
+tokio::time::sleep(Duration::from_millis(200)).await;
+handle.shutdown().await;
+
+assert_eq!(queue.get_stats().await.total_processed, 1);
+# Ok(())
+# }
+```
+
+Backends are `MemoryBackend` (`Queue::memory()`), `PostgresBackend` and
+`RedisBackend`; `Queue::new(Arc::new(backend))` takes any of them. A failed
+job is retried with backoff and moved to a dead letter queue once it runs
+out of attempts.
+
+The rest of this chapter is older design material and does not match the
+crate.
+
 ## Job Definition
 
 Define jobs by implementing the Job trait:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +133,7 @@ impl Job for ProcessImageJob {
 Configure queues for job processing:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 use toxi_queue::{Queue, QueueBackend, RedisBackend};
 
@@ -96,6 +158,7 @@ async fn configure_queues() -> Result<()> {
 Add jobs to the queue for processing:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 async fn enqueue_examples() -> Result<()> {
@@ -182,6 +245,7 @@ pub trait Job: Send + Sync + serde::Serialize + serde::de::DeserializeOwned {
 Set up workers to process jobs:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 use toxi_queue::{Worker, Queue};
 
@@ -240,6 +304,7 @@ async fn graceful_shutdown_worker() -> Result<()> {
 Monitor job queues and their status:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 async fn monitor_jobs() -> Result<()> {
@@ -314,6 +379,7 @@ pub struct ListedJob {
 Implement robust error handling and retry mechanisms:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 #[derive(Serialize, Deserialize)]
@@ -407,6 +473,7 @@ async fn execute_with_retry(job: RobustJob, strategy: &RetryStrategy) -> Result<
 Schedule jobs to run at specific times:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 #[derive(Serialize, Deserialize)]
@@ -492,6 +559,7 @@ impl Scheduler {
 Chain jobs that depend on each other:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 #[derive(Serialize, Deserialize)]
@@ -573,6 +641,7 @@ impl JobChainer {
 Optimize job processing for performance:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 pub struct JobProcessorConfig {
@@ -635,6 +704,7 @@ impl<J: Job> MemoryEfficientProcessor<J> {
 Implement robust error recovery:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 pub struct JobRecoverySystem {
@@ -687,6 +757,7 @@ impl MonitoringClient {
 Trigger jobs from HTTP requests:
 
 ```rust,ignore
+// Sketch, not the toxi-queue API: see "A whole program" above.
 use toxi::prelude::*;
 
 #[derive(Deserialize)]
