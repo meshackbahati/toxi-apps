@@ -181,9 +181,6 @@ pub mod page_book_whats_new_2_3_3 {}
 #[doc = include_str!("../../docs/cli.md")]
 pub mod page_cli {}
 
-#[doc = include_str!("../../docs/configuration.md")]
-pub mod page_configuration {}
-
 #[doc = include_str!("../../docs/core-concepts.md")]
 pub mod page_core_concepts {}
 
@@ -208,12 +205,6 @@ pub mod page_framework {}
 #[doc = include_str!("../../docs/getting-started.md")]
 pub mod page_getting_started {}
 
-#[doc = include_str!("../../docs/grpc.md")]
-pub mod page_grpc {}
-
-#[doc = include_str!("../../docs/http-client.md")]
-pub mod page_http_client {}
-
 #[doc = include_str!("../../docs/middleware.md")]
 pub mod page_middleware {}
 
@@ -232,27 +223,12 @@ pub mod page_migration_from_rocket {}
 #[doc = include_str!("../../docs/migration-guide.md")]
 pub mod page_migration_guide {}
 
-#[doc = include_str!("../../docs/observability.md")]
-pub mod page_observability {}
-
 #[doc = include_str!("../../docs/production-guide.md")]
 pub mod page_production_guide {}
 
 #[doc = include_str!("../../docs/README.md")]
 pub mod page_readme {}
 
-#[doc = include_str!("../../docs/responses.md")]
-pub mod page_responses {}
-
-#[doc = include_str!("../../docs/serverless.md")]
-pub mod page_serverless {}
-
 #[doc = include_str!("../../docs/templating.md")]
 pub mod page_templating {}
-
-#[doc = include_str!("../../docs/upgrading-to-4.md")]
-pub mod page_upgrading_to_4 {}
-
-#[doc = include_str!("../../docs/uploads.md")]
-pub mod page_uploads {}
 

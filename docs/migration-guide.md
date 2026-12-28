@@ -1,6 +1,6 @@
 # Migrating from Oxidite 2.x to Toxi
 
-Oxidite has been renamed to **Toxi**. This guide covers the changes you need to make to migrate an existing Oxidite 2.x project to Toxi. It lands you on the 4 series; for the API changes between Toxi 3.x and 4.0 see [Upgrading to 4.0](upgrading-to-4.md).
+Oxidite has been renamed to **Toxi**. This guide covers the changes you need to make to migrate an existing Oxidite 2.x project to Toxi. It lands you on the 4 series; for the API changes between Toxi 3.x and 4.0 see [Upgrading to 4.0](book/upgrading-to-4.md).
 
 ## Dependency changes
 
@@ -116,7 +116,7 @@ toxi = "4.0"
 
 ## What hasn't changed
 
-- The rename itself changed no APIs: routing, handlers, extractors, middleware and ORM operations kept their 2.x shape. Later releases did change them; see [Upgrading to 4.0](upgrading-to-4.md).
+- The rename itself changed no APIs: routing, handlers, extractors, middleware and ORM operations kept their 2.x shape. Later releases did change them; see [Upgrading to 4.0](book/upgrading-to-4.md).
 - `TemplateContext`, `Application`, `Router`, `Request`, `Response`, and other core types work identically.
 - The CLI commands (`new`, `generate`, `migrate`, `dev`, `build`) have the same flags and behaviour.
 - The config file format (`toxi.toml`) is the same as the old `oxidite.toml`.
