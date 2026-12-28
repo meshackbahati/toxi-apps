@@ -4,14 +4,17 @@ The Request type in Toxi represents incoming HTTP requests. This chapter covers 
 
 ## Overview
 
-In Toxi, the `Request` type wraps the underlying `hyper::Request` and provides access to all the information contained in an HTTP request. While extractors provide a convenient way to access specific parts of the request, sometimes you need direct access to the request object itself.
+In Toxi, `Request` is `http::Request<Body>` (`Body` being Toxi's own body type), so it provides access to all the information contained in an HTTP request. While extractors provide a convenient way to access specific parts of the request, sometimes you need direct access to the request object itself.
 
 ## Basic Request Access
 
-You can access a request directly in your handler:
+You can access a request directly in your handler. A handler that takes
+the raw `Request` takes nothing else; to combine request data with
+extractors, see [Request Context and State](#request-context-and-state).
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn inspect_request(req: Request) -> Result<Response> {
     let method = req.method();
@@ -43,8 +46,9 @@ fn extract_headers(req: &Request) -> serde_json::Value {
 
 You can access headers from the request object:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn handle_headers(req: Request) -> Result<Response> {
     // Access specific headers
@@ -87,8 +91,9 @@ async fn handle_specific_header(req: Request) -> Result<Response> {
 
 You can access the URI and its components:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn inspect_uri(req: Request) -> Result<Response> {
     let uri = req.uri();
@@ -126,8 +131,9 @@ async fn manual_query_parsing(req: Request) -> Result<Response> {
 
 You can inspect the HTTP method and protocol version:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn method_inspector(req: Request) -> Result<Response> {
     let method = req.method();
@@ -156,7 +162,8 @@ async fn method_inspector(req: Request) -> Result<Response> {
     Ok(json_response!({
         "method": method_str,
         "version": version_str,
-        "is_standard_method": method.is_safe() || method.is_idempotent() || method.is_extension()
+        "is_safe": method.is_safe(),
+        "is_idempotent": method.is_idempotent()
     }))
 }
 ```
@@ -165,9 +172,9 @@ async fn method_inspector(req: Request) -> Result<Response> {
 
 Request extensions provide a way to store and access custom data:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use std::any::Any;
+# use toxi::json_response;
 
 // Define custom extension types
 #[derive(Debug, Clone)]
@@ -199,8 +206,9 @@ async fn handle_extensions(mut req: Request) -> Result<Response> {
 
 While extractors are preferred for body access, you can access the raw body directly:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 use http_body_util::BodyExt;
 
 async fn access_raw_body(mut req: Request) -> Result<Response> {
@@ -222,12 +230,19 @@ async fn access_raw_body(mut req: Request) -> Result<Response> {
 }
 ```
 
+`toxi::request::RequestExt` wraps the same thing as `req.body_bytes()`,
+`req.body_string()` and `req.json::<T>()`, with the errors already mapped
+(invalid UTF-8 and invalid JSON are a 400). The server caps every body at
+10 MB unless `Server::with_body_limit` says otherwise, and answers 413
+past it.
+
 ## Request Validation
 
 You can perform validation directly on the request:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn validate_request(req: Request) -> Result<Response> {
     // Validate content type
@@ -254,7 +269,7 @@ async fn validate_request(req: Request) -> Result<Response> {
     
     const MAX_SIZE: usize = 1024 * 1024; // 1MB
     if content_length > MAX_SIZE {
-        return Err(Error::BadRequest("Request body too large".to_string()));
+        return Err(Error::PayloadTooLarge("Request body too large".to_string()));
     }
     
     Ok(json_response!({ "status": "validated" }))
@@ -263,10 +278,13 @@ async fn validate_request(req: Request) -> Result<Response> {
 
 ## Request Context and State
 
-Access application state alongside the request:
+A handler cannot take both the raw `Request` and an extractor such as
+`State`. To read request data alongside application state, pull what you
+need out of the request with a small `FromRequest` extractor of your own:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -276,16 +294,35 @@ struct AppContext {
     maintenance_mode: bool,
 }
 
+// the parts of the request this handler cares about
+struct RequestInfo {
+    method: String,
+    path: String,
+    user_agent: String,
+}
+
+impl FromRequest for RequestInfo {
+    async fn from_request(req: &mut Request) -> Result<Self> {
+        Ok(RequestInfo {
+            method: req.method().to_string(),
+            path: req.uri().path().to_string(),
+            user_agent: req
+                .headers()
+                .get("user-agent")
+                .and_then(|hv| hv.to_str().ok())
+                .unwrap_or("unknown")
+                .to_string(),
+        })
+    }
+}
+
 async fn contextual_handler(
-    req: Request,
+    info: RequestInfo,
     State(ctx): State<Arc<AppContext>>
 ) -> Result<Response> {
     // Combine request data with application context
-    let user_agent = req.headers()
-        .get("user-agent")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown");
-    
+    let user_agent = &info.user_agent;
+
     if ctx.maintenance_mode {
         return Err(Error::ServiceUnavailable("Service temporarily unavailable".to_string()));
     }
@@ -299,60 +336,112 @@ async fn contextual_handler(
             "user_agent": user_agent
         },
         "request_info": {
-            "method": req.method().to_string(),
-            "path": req.uri().path()
+            "method": info.method,
+            "path": info.path
         }
     }))
 }
+
+let mut router = Router::new();
+router.with_state(Arc::new(AppContext {
+    app_name: "demo".into(),
+    version: "1.0".into(),
+    maintenance_mode: false,
+}));
+router.get("/", contextual_handler);
 ```
+
+Extractors run in argument order, and a body extractor such as `Json`
+consumes the body, so put it last.
 
 ## Middleware with Request Access
 
-You can access and modify requests in middleware:
+Middleware sees the request before the handler and the response after
+it. Added with `Router::layer`, it wraps the routes registered after the
+call; its service is an `Endpoint`, which takes the request and returns a
+boxed future of `Result<Response>`.
 
-```rust,ignore
+```rust
+use std::future::Future;
+use std::pin::Pin;
 use toxi::prelude::*;
+use toxi::router::Endpoint;
 
-async fn request_logging_middleware(req: Request, next: Next) -> Result<Response> {
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    
-    println!("Incoming request: {} {}", method, uri);
-    
-    let start = std::time::Instant::now();
-    let response = next.run(req).await?;
-    let duration = start.elapsed();
-    
-    println!("Request completed in {:?}", duration);
-    
-    Ok(response)
+type Reply = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+struct RequestLogging<E>(E);
+
+impl<E: Endpoint> Endpoint for RequestLogging<E> {
+    fn call(&self, req: Request) -> Reply {
+        let method = req.method().clone();
+        let uri = req.uri().clone();
+
+        println!("Incoming request: {} {}", method, uri);
+
+        let start = std::time::Instant::now();
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let response = next.await?;
+            println!("Request completed in {:?}", start.elapsed());
+            Ok(response)
+        })
+    }
 }
 
-async fn add_request_id_middleware(req: Request, next: Next) -> Result<Response> {
-    // Add a request ID to the request extensions
-    let request_id = uuid::Uuid::new_v4().to_string();
-    
-    let mut req = req;
-    req.extensions_mut().insert(("request_id", request_id.clone()));
-    
-    let mut response = next.run(req).await?;
-    
-    // Add request ID to response headers
-    use hyper::header::HeaderMap;
-    let mut headers = HeaderMap::new();
-    headers.insert("X-Request-ID", request_id.parse().unwrap());
-    
-    // In a real implementation, you'd merge these headers with the response
-    Ok(response)
+#[derive(Clone)]
+struct RequestIdValue(String);
+
+struct AddRequestId<E>(E);
+
+impl<E: Endpoint> Endpoint for AddRequestId<E> {
+    fn call(&self, mut req: Request) -> Reply {
+        // Add a request ID to the request extensions
+        let request_id = uuid::Uuid::new_v4().to_string();
+        req.extensions_mut().insert(RequestIdValue(request_id.clone()));
+
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let mut response = next.await?;
+            // and to the response headers
+            response.headers_mut().insert("x-request-id", request_id.parse().unwrap());
+            Ok(response)
+        })
+    }
 }
+
+struct LoggingLayer;
+impl<E> tower::Layer<E> for LoggingLayer {
+    type Service = RequestLogging<E>;
+    fn layer(&self, inner: E) -> Self::Service { RequestLogging(inner) }
+}
+
+struct RequestIdLayer;
+impl<E> tower::Layer<E> for RequestIdLayer {
+    type Service = AddRequestId<E>;
+    fn layer(&self, inner: E) -> Self::Service { AddRequestId(inner) }
+}
+
+async fn show_id(req: Request) -> Response {
+    let id = req.extensions().get::<RequestIdValue>().map(|v| v.0.clone());
+    Response::text(id.unwrap_or_default())
+}
+
+let mut router = Router::new().layer(LoggingLayer).layer(RequestIdLayer);
+router.get("/", show_id);
 ```
+
+The first layer added is the outermost. For a request ID across the whole
+application, `toxi::prelude::RequestIdLayer` from toxi-middleware already
+does this around the router with `ServiceBuilder`, and the `RequestId`
+it stores is readable from the request extensions.
 
 ## Security Considerations
 
 When working with requests, consider these security aspects:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+# use toxi::json_response;
 
 async fn secure_request_handler(req: Request) -> Result<Response> {
     // Check for suspicious headers
@@ -395,7 +484,7 @@ fn contains_sql_patterns(text: &str) -> bool {
 
 ## Performance Tips
 
-1. **Use Extractors**: Use extractors instead of manual request parsing when possible - they're optimized and handle errors properly.
+1. **Use Extractors**: Use extractors instead of manual request parsing when possible; they turn bad input into the right 4xx for you.
 
 2. **Minimize Body Access**: Access the request body only when necessary, as it consumes the body stream.
 
