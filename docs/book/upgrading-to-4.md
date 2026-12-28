@@ -89,6 +89,11 @@ CORS lives on the server, as above. `Router::with_cors` is gone; it set a
 field nothing read. On `Server` and `SecureServer` the headers also reach error
 responses.
 
+CORS now matches the request's `Origin` against `allowed_origins`: a listed
+origin is echoed back with `Vary: Origin`, any other origin gets no CORS
+headers. With `credentials()` the origin is never `*`, and `allow_origin` with
+a real origin drops the `*` that `permissive()` starts with.
+
 `max_connections` is the cap for the whole process, shared by every worker,
 not a figure per worker. Unset, it comes from the descriptor limit, which the
 server raises toward its hard limit at startup.
@@ -236,6 +241,33 @@ let id = req.extensions().get::<RequestId>();
 `(Self, broadcast::Receiver<Message>)`. `Subscription::into_inner()` hands the
 receiver back.
 
+`PubSub::publish` and `Channel::publish` refuse an event whose `channel` is not
+the channel it is published to, with the new `RealtimeError::ChannelMismatch`.
+An exhaustive `match` on `RealtimeError` needs an arm for it.
+`WebSocketManager::send_to_user` now reaches every live connection a user has
+and prunes dead ones.
+
+## Plugins
+
+Loading runs native code, so it is `unsafe` and no longer `async`. Loading a
+directory reports what failed instead of stopping at the first bad library:
+
+```rust,ignore
+// 3.x
+let count = manager.load_plugins_from_directory("plugins").await?;
+
+// 4.0
+let report = unsafe { manager.load_plugins_from_directory("plugins")? };
+for failure in &report.failures {
+    eprintln!("skipped {}: {}", failure.path.display(), failure.error);
+}
+let count = report.registered.len();
+```
+
+`PluginLoader::load_from_directory` returns a `DirectoryLoad` with `plugins`
+and `failures`. Hooks run in registration order, `on_load` runs once per
+plugin, and a `Transform` result is passed on to the next plugin.
+
 ## Security helpers refuse bad input
 
 `AesKey::from_bytes` rejects an all-zero key, `secure_token` panics below 16
@@ -327,3 +359,7 @@ and the measurements behind its entries.
   needs the extra field.
 - toxi-testing no longer depends on toxi-db, so a test build stops compiling the
   Postgres, MySQL and SQLite drivers it never used.
+- `AuthLayer`, `SessionLayer`, `RequestIdLayer` and `SecurityHeadersLayer` turn
+  an error from below into a response, so error responses carry the request
+  id, the security headers and a refreshed session cookie. A layer above them
+  sees a 401 or 5xx response where it used to see an `Err`.
