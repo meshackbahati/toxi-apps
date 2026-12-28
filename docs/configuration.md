@@ -6,12 +6,14 @@ value by name and does not care which of them answered.
 
 ```rust
 use toxi_config::Config;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 let config = Config::load()?;
 
 let port: u16 = config.get("server.port").unwrap_or(3000);
 let token = config.var("GITHUB_CLIENT_ID");
 let level = config.var_or("LOG_LEVEL", "info");
+# Ok(()) }
 ```
 
 ## Which source wins
@@ -80,17 +82,23 @@ Two accessors, for two different questions.
 `get` takes a dotted path into the configuration structure:
 
 ```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let config = toxi_config::Config::load()?;
 let port: u16 = config.get("server.port").unwrap_or(3000);
 let timeout: u64 = config.get("my_service.timeout_ms").unwrap_or(5000);
+# Ok(()) }
 ```
 
 `var` takes the name of an environment variable:
 
 ```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let config = toxi_config::Config::load()?;
 let id = config.var("GITHUB_CLIENT_ID");               // Option<String>
 let level = config.var_or("LOG_LEVEL", "info");        // String
 let port: u16 = config.var_as("PORT").unwrap_or(3000); // parsed
 let configured = config.is_set("SENTRY_DSN");          // bool
+# Ok(()) }
 ```
 
 They overlap deliberately. A plain name that the configuration structure
@@ -103,22 +111,30 @@ An empty value counts as unset in both. A host that exports `FOO=` means
 
 When a missing value should stop the program rather than fall back:
 
-```rust
+```rust,no_run
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let config = toxi_config::Config::load()?;
 let secret = config.get_required::<String>("security.jwt_secret")?;
 let port = config.get_u16("server.port")?;
 let debug = config.get_bool("app.debug")?;
+# Ok(()) }
 ```
 
 ## Environments
 
 ```rust
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let config = toxi_config::Config::load()?;
 if config.is_production() {
     // ...
 }
+# Ok(()) }
 ```
 
 `environment()` returns `Production`, `Development` or `Testing`, taken from
-`TOXI_ENV`, then `ENVIRONMENT`, then `[app] environment` in `toxi.toml`.
+`TOXI_ENV`, then `ENVIRONMENT`, then `[app] environment` in `toxi.toml`. `prod` and
+`test` are accepted as short forms; any other name, `staging` included,
+reads as `Development`.
 
 **A config that says nothing is production.** Development is something you
 ask for, and `toxi dev` sets `TOXI_ENV=development` for you. This matters
@@ -148,7 +164,7 @@ callback = "${PUBLIC_URL:-http://localhost:3000}/auth/oauth/github/callback"
 
 `.env`, not committed, for local work:
 
-```
+```env
 DATABASE_URL=postgres://localhost/my_service_dev
 GITHUB_CLIENT_ID=Iv1.localdevclient
 GITHUB_CLIENT_SECRET=localdevsecret
@@ -159,13 +175,16 @@ dashboard, `PUBLIC_URL` as well, and nothing else changes. The port can be
 overridden by the host without touching the file, because a real environment
 variable outranks the section.
 
-```rust
+```rust,no_run
+# use toxi_config::Config;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 let config = Config::load()?;
 
 let client_id = config.var("GITHUB_CLIENT_ID")
     .ok_or("GITHUB_CLIENT_ID is not set")?;
 let callback = config.get::<String>("github.callback")
     .ok_or("github.callback is not set")?;
+# Ok(()) }
 ```
 
 ## Loading from somewhere else
