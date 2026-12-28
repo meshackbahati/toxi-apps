@@ -1,27 +1,38 @@
 # Background Jobs
 
-Background jobs allow you to process tasks asynchronously outside of the main request-response cycle. This chapter covers how to create, queue, and process background jobs in Toxi.
+`toxi-queue` lets a request hand slow work (sending mail, resizing an image,
+building a report) to a worker that runs it later. A job is a serializable
+Rust type that knows how to run. A `Queue` stores it, and a `Worker` takes it
+out and runs it. Failed jobs are retried with backoff and moved to a dead
+letter queue when they run out of attempts.
 
-## Overview
+## Enabling it
 
-Background jobs are essential for:
-- Processing long-running tasks
-- Sending emails
-- Processing files
-- Integrating with external services
-- Periodic maintenance tasks
+Through the facade:
+
+```toml
+[dependencies]
+toxi = { version = "4", features = ["queue"] }
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+serde = { version = "1", features = ["derive"] }
+```
+
+`features = ["full"]` includes `queue` as well. Everything lives under
+`toxi::queue` (or depend on `toxi-queue` directly and use `toxi_queue`).
+`toxi::prelude::*` brings in `Queue`, `Job` and `PostgresBackend`. The crate
+has no feature flags of its own: the memory, PostgreSQL and Redis backends
+are always built.
+
+You need `serde` and `async-trait` in your own `Cargo.toml` to define jobs.
 
 ## A whole program
-
-The real shape of `toxi-queue`: a job is a serializable type with
-`perform(&self)` and an associated `fn name()`, it is enqueued wrapped in a
-`JobWrapper`, and a `Worker` that has the type registered runs it.
 
 ```rust
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use toxi_queue::{job::JobWrapper, Job, JobResult, Queue, Worker};
+use toxi::queue::{job::JobWrapper, Job, JobResult, Queue, Worker};
 
 #[derive(Serialize, Deserialize)]
 struct SendEmail {
@@ -31,7 +42,7 @@ struct SendEmail {
 #[async_trait::async_trait]
 impl Job for SendEmail {
     async fn perform(&self) -> JobResult {
-        // send it
+        println!("sending to {}", self.to);
         Ok(())
     }
 
@@ -41,783 +52,652 @@ impl Job for SendEmail {
     }
 }
 
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = Arc::new(Queue::memory());
+
+    let job = SendEmail { to: "user@example.com".into() };
+    queue.enqueue(JobWrapper::new(&job)?).await?;
+
+    let handle = Worker::new(queue.clone())
+        .register::<SendEmail>()
+        .poll_interval(Duration::from_millis(20))
+        .spawn();
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    handle.shutdown().await;
+
+    assert_eq!(queue.get_stats().await.total_processed, 1);
+    Ok(())
+}
+```
+
+The pieces:
+
+| Type | What it is |
+|---|---|
+| `Job` | The trait your type implements. `perform` is the work. |
+| `job::JobWrapper` | A queued job: its name, JSON payload, attempts and schedule. |
+| `Queue` | Enqueue, dequeue and inspect jobs. Wraps a backend. |
+| `Worker` | Runs jobs from a queue, using a `JobRegistry` of job types. |
+| `WorkerHandle` | Returned by `Worker::spawn`; use it to stop the worker. |
+| `Failure` | What happened to a job reported as failed. |
+
+## Defining a job
+
+Only `perform` is required. The rest have defaults.
+
+```rust
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use toxi::queue::{Job, JobResult, QueueError};
+
+#[derive(Serialize, Deserialize)]
+struct Resize {
+    upload_id: u64,
+    width: u32,
+}
+
+#[async_trait::async_trait]
+impl Job for Resize {
+    async fn perform(&self) -> JobResult {
+        if self.width == 0 {
+            return Err(QueueError::JobFailed("width of zero".into()));
+        }
+        Ok(())
+    }
+
+    fn max_retries(&self) -> u32 {
+        5
+    }
+
+    fn backoff(&self, attempt: u32) -> Duration {
+        Duration::from_secs(30 * 2u64.pow(attempt.min(10)))
+    }
+
+    fn priority(&self) -> i32 {
+        5
+    }
+
+    fn name() -> &'static str {
+        "resize"
+    }
+}
+```
+
+| Method | Default | Meaning |
+|---|---|---|
+| `perform(&self)` | required | The work. `Err` fails the job |
+| `max_retries(&self)` | `3` | Total runs allowed |
+| `backoff(&self, attempt)` | `60 * 2^attempt` seconds | Wait before the next run |
+| `priority(&self)` | `0` | Higher runs first; negative is allowed |
+| `name()` | the Rust type path | The name the job is stored and dispatched under |
+
+A few things the table does not say:
+
+- `max_retries` counts all runs, not extra ones. `3` means three runs, `1`
+  means no retry, `0` retires the job on its first failure.
+- `backoff` gets the number of the run that just failed, so the first call
+  is `backoff(1)`. It is applied in whole seconds, so anything under a
+  second is no wait at all.
+- `name` is an associated function with no `&self`: a worker has to map a
+  stored name back to a type before it has an instance. Pin it to a fixed
+  string. The default is the type path, so moving the type strands every
+  job already queued under the old name.
+- `max_retries` and `priority` are read once, by `JobWrapper::new`, and
+  stored on the wrapper. Changing them later does not reach jobs already
+  queued. `backoff` is read each time the job fails.
+- The error from `perform` is saved on the job (`job.error`) and shows up
+  in the dead letter queue, so make it say something. A panic in `perform`
+  counts as a failure and does not stop the worker.
+
+The struct's fields are the payload, stored as JSON. Keep it small: ids,
+not whole records.
+
+## Enqueueing
+
+`JobWrapper::new(&job)` serializes the job and reads its name, retry budget
+and priority. `Queue::enqueue` stores it and returns its id.
+
+```rust
+# use serde::{Deserialize, Serialize};
+# use toxi::queue::{Job, JobResult};
+# #[derive(Serialize, Deserialize)] struct SendEmail { to: String }
+# #[async_trait::async_trait] impl Job for SendEmail {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "send_email" }
+# }
+use toxi::queue::{job::JobWrapper, Queue};
+
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let queue = Arc::new(Queue::memory());
-let job = SendEmail { to: "user@example.com".into() };
-queue.enqueue(JobWrapper::new(&job)?).await?;
+let queue = Queue::memory();
 
-// later, or with_cron("0 0 3 * * *".into())? for a recurring job
-queue.enqueue(JobWrapper::new(&job)?.with_delay(Duration::from_secs(3600))).await?;
+let wrapper = JobWrapper::new(&SendEmail { to: "ada@example.com".into() })?;
+assert_eq!(wrapper.name, "send_email");
+assert_eq!(wrapper.attempts, 0);
 
-let handle = Worker::new(queue.clone())
-    .register::<SendEmail>()
-    .poll_interval(Duration::from_millis(20))
-    .spawn();
-
-tokio::time::sleep(Duration::from_millis(200)).await;
-handle.shutdown().await;
-
-assert_eq!(queue.get_stats().await.total_processed, 1);
+let id: String = queue.enqueue(wrapper).await?;
+println!("queued {id}");
 # Ok(())
 # }
 ```
 
-Backends are `MemoryBackend` (`Queue::memory()`), `PostgresBackend` and
-`RedisBackend`; `Queue::new(Arc::new(backend))` takes any of them. A failed
-job is retried with backoff and moved to a dead letter queue once it runs
-out of attempts.
+### Priority
 
-The rest of this chapter is older design material and does not match the
-crate.
+Higher priority runs first; equal priorities run in the order they were
+enqueued. All backends honour it.
 
-## Job Definition
-
-Define jobs by implementing the Job trait:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
+```rust
 use serde::{Deserialize, Serialize};
+use toxi::queue::{job::JobWrapper, Job, JobResult, Queue};
 
 #[derive(Serialize, Deserialize)]
-pub struct SendEmailJob {
-    pub recipient: String,
-    pub subject: String,
-    pub body: String,
+struct Ping {
+    tag: String,
+    prio: i32,
 }
 
 #[async_trait::async_trait]
-impl Job for SendEmailJob {
-    type Output = Result<(), String>;
-    
-    async fn execute(self) -> Self::Output {
-        // Simulate sending an email
-        println!("Sending email to: {}", self.recipient);
-        println!("Subject: {}", self.subject);
-        println!("Body: {}", self.body);
-        
-        // In a real app, this would connect to an email service
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        
-        Ok(())
-    }
+impl Job for Ping {
+    async fn perform(&self) -> JobResult { Ok(()) }
+    fn priority(&self) -> i32 { self.prio }
+    fn name() -> &'static str { "ping" }
 }
 
-// Another example: Image processing job
-#[derive(Serialize, Deserialize)]
-pub struct ProcessImageJob {
-    pub image_path: String,
-    pub width: u32,
-    pub height: u32,
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+for (tag, prio) in [("routine", 0), ("urgent", 10), ("soon", 5)] {
+    queue.enqueue(JobWrapper::new(&Ping { tag: tag.into(), prio })?).await?;
 }
 
-#[async_trait::async_trait]
-impl Job for ProcessImageJob {
-    type Output = Result<String, String>;
-    
-    async fn execute(self) -> Self::Output {
-        println!("Processing image: {}", self.image_path);
-        println!("Resizing to {}x{}", self.width, self.height);
-        
-        // Simulate image processing
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        
-        Ok(format!("processed_{}", self.image_path))
-    }
+let mut order = Vec::new();
+while let Some(job) = queue.dequeue().await? {
+    order.push(serde_json::from_value::<Ping>(job.payload)?.tag);
 }
+assert_eq!(order, ["urgent", "soon", "routine"]);
+# Ok(())
+# }
 ```
 
-## Queue Configuration
+### Delayed jobs
 
-Configure queues for job processing:
+`with_delay` holds a job back until the delay has passed, whatever its
+priority. Delays are in whole seconds.
 
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-use toxi_queue::{Queue, QueueBackend, RedisBackend};
+```rust
+# use serde::{Deserialize, Serialize};
+# use toxi::queue::{Job, JobResult};
+# #[derive(Serialize, Deserialize)] struct ChargeCard { order_id: i64 }
+# #[async_trait::async_trait] impl Job for ChargeCard {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "charge_card" }
+# }
+use std::time::Duration;
+use toxi::queue::{job::JobWrapper, Queue};
 
-async fn configure_queues() -> Result<()> {
-    // Configure Redis backend
-    let redis_backend = RedisBackend::new("redis://127.0.0.1:6379").await?;
-    
-    // Create queues
-    let email_queue = Queue::new(redis_backend.clone());
-    let image_queue = Queue::new(redis_backend.clone());
-    let default_queue = Queue::new(redis_backend);
-    
-    // Store queues in application state
-    // This would typically be done during app initialization
-    
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+let later = JobWrapper::new(&ChargeCard { order_id: 42 })?
+    .with_delay(Duration::from_secs(300));
+queue.enqueue(later).await?;
+
+assert!(queue.dequeue().await?.is_none(), "not for five minutes");
+# Ok(())
+# }
+```
+
+### Recurring jobs
+
+`with_cron` schedules the first run from a cron expression and returns a
+`Result`. Each time a worker completes the job, the next run is queued.
+
+```rust
+# use serde::{Deserialize, Serialize};
+# use toxi::queue::{Job, JobResult};
+# #[derive(Serialize, Deserialize)] struct DailyReport;
+# #[async_trait::async_trait] impl Job for DailyReport {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "daily_report" }
+# }
+use toxi::queue::{job::JobWrapper, Queue, QueueError};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+
+// second minute hour day-of-month month day-of-week: 09:00 daily
+let daily = JobWrapper::new(&DailyReport)?.with_cron("0 0 9 * * *".to_string())?;
+assert!(daily.scheduled_at.is_some());
+queue.enqueue(daily).await?;
+
+// crontab's five fields are not enough
+let bad = JobWrapper::new(&DailyReport)?.with_cron("0 9 * * *".to_string());
+assert!(matches!(bad, Err(QueueError::InvalidCron(_, _))));
+# Ok(())
+# }
+```
+
+The expression has six fields, starting with seconds, plus an optional
+year. Times are UTC.
+
+| Expression | When |
+|---|---|
+| `0 0 9 * * *` | Every day at 09:00 |
+| `0 */15 * * * *` | Every fifteen minutes |
+| `0 0 * * * *` | Hourly, on the hour |
+| `0 0 12 1 * *` | The first of the month at noon |
+
+The next run is queued only when `perform` succeeds. A failed run is
+retried as usual; if it ends in the dead letter queue, the series stops. An
+expression with no future occurrence runs once.
+
+## Running jobs
+
+A `Worker` takes jobs off a queue and runs them. Register every job type
+it should run:
+
+```rust
+# use serde::{Deserialize, Serialize};
+# use toxi::queue::{Job, JobResult};
+# #[derive(Serialize, Deserialize)] struct SendEmail { to: String }
+# #[async_trait::async_trait] impl Job for SendEmail {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "send_email" }
+# }
+use std::sync::Arc;
+use std::time::Duration;
+use toxi::queue::{Queue, Worker};
+
+# #[tokio::main]
+# async fn main() {
+let queue = Arc::new(Queue::memory());
+
+let handle = Worker::new(queue.clone())
+    .register::<SendEmail>()
+    .worker_count(8)
+    .poll_interval(Duration::from_millis(50))
+    .spawn();
+
+// on shutdown, let running jobs finish
+handle.shutdown().await;
+# }
+```
+
+| Method | Default | Meaning |
+|---|---|---|
+| `register::<J>()` | | Add a job type |
+| `registry(r)` | | Use a `JobRegistry` built elsewhere |
+| `worker_count(n)` | 4 | Jobs run at once |
+| `poll_interval(d)` | 1 s | Wait after finding the queue empty |
+| `reclaim_after(d)` | 15 min | Requeue jobs left running that long |
+| `no_reclaim()` | | Turn reclaiming off |
+| `spawn()` | | Run in the background, return a `WorkerHandle` |
+| `start().await` | | Run until the process ends |
+
+`WorkerHandle::shutdown` lets running jobs finish, then returns.
+`WorkerHandle::stop` asks the worker to stop without waiting. Dropping the
+handle does not stop the worker.
+
+For each job the worker decodes the payload, calls `perform`, then
+completes the job, schedules a retry using the job's `backoff`, or moves it
+to the dead letter queue once `max_retries` runs are used up. It also
+queues the next run of cron jobs.
+
+A job whose name no registered type answers to fails with
+`no job type is registered under "..."`, so it is never silently dropped,
+but it does burn its attempts and land in the dead letter queue. Every
+process that runs a worker needs every job type registered.
+
+### Sharing a registry
+
+Build a `JobRegistry` once and hand it to several workers:
+
+```rust
+# use serde::{Deserialize, Serialize};
+# use toxi::queue::{Job, JobResult};
+# #[derive(Serialize, Deserialize)] struct SendEmail;
+# #[async_trait::async_trait] impl Job for SendEmail {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "send_email" }
+# }
+# #[derive(Serialize, Deserialize)] struct Resize;
+# #[async_trait::async_trait] impl Job for Resize {
+#     async fn perform(&self) -> JobResult { Ok(()) }
+#     fn name() -> &'static str { "resize" }
+# }
+use std::sync::Arc;
+use toxi::queue::{JobRegistry, Queue, Worker};
+
+let shared = JobRegistry::new().with::<SendEmail>().with::<Resize>();
+assert!(shared.knows("send_email"));
+assert!(!shared.knows("charge_card"));
+
+let queue = Arc::new(Queue::memory());
+let worker = Worker::new(queue).registry(shared);
+# let _ = worker;
+```
+
+### Jobs from crashed workers
+
+A job is in flight from the moment it is handed out until it completes or
+fails. If the worker process dies first, the job stays in flight. A
+`Worker` periodically puts back jobs held longer than its reclaim window
+(fifteen minutes unless you change it):
+
+```rust
+# use std::sync::Arc;
+# use std::time::Duration;
+# use toxi::queue::{Queue, Worker};
+let queue = Arc::new(Queue::memory());
+let worker = Worker::new(queue).reclaim_after(Duration::from_secs(60 * 60));
+assert_eq!(worker.reclaim_window(), Some(Duration::from_secs(3600)));
+```
+
+Set the window longer than your slowest job: a job still running past it
+is handed to a second worker. A reclaimed job keeps its attempt count, so
+one that keeps crashing its worker still ends up in the dead letter queue.
+
+If you reclaim somewhere else, turn it off with `no_reclaim()` and call
+`Queue::reclaim` yourself:
+
+```rust
+# use std::time::Duration;
+# use toxi::queue::Queue;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+let moved = queue.reclaim(Duration::from_secs(5 * 60)).await?;
+println!("{moved} job(s) put back");
+# Ok(())
+# }
+```
+
+## Working the queue by hand
+
+You do not have to use a `Worker`. `dequeue` hands out the next ready job,
+and you report the outcome with `complete` or `fail`. `fail` tells you
+where the job went as a `Failure`:
+
+```rust
+use serde::{Deserialize, Serialize};
+use toxi::queue::{job::JobWrapper, Failure, Job, JobResult, Queue};
+
+#[derive(Serialize, Deserialize)]
+struct Ping;
+
+#[async_trait::async_trait]
+impl Job for Ping {
+    async fn perform(&self) -> JobResult { Ok(()) }
+    fn max_retries(&self) -> u32 { 0 }
+    fn name() -> &'static str { "ping" }
+}
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+queue.enqueue(JobWrapper::new(&Ping)?).await?;
+let job = queue.dequeue().await?.expect("a job is waiting");
+
+match queue.fail(&job.id, "upstream timed out".into()).await? {
+    Failure::Requeued => println!("another attempt is waiting"),
+    Failure::DeadLettered => println!("out of attempts"),
+    Failure::Unknown => println!("nothing was in flight under that id"),
+}
+
+// max_retries is 0, so the first failure retires it
+assert_eq!(queue.get_stats().await.dead_letter_count, 1);
+# Ok(())
+# }
+```
+
+`Failure::Unknown` means no job with that id was in flight: it was already
+completed, already dead lettered, or never existed.
+
+## Dead letter queue
+
+A job that fails its last attempt moves to the dead letter queue with its
+error. Look at it and requeue jobs once the cause is fixed:
+
+```rust
+use serde::{Deserialize, Serialize};
+use toxi::queue::{job::JobWrapper, Job, JobResult, Queue};
+
+#[derive(Serialize, Deserialize)]
+struct Flaky;
+
+#[async_trait::async_trait]
+impl Job for Flaky {
+    async fn perform(&self) -> JobResult { Ok(()) }
+    fn max_retries(&self) -> u32 { 1 }
+    fn name() -> &'static str { "flaky" }
+}
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+queue.enqueue(JobWrapper::new(&Flaky)?).await?;
+let job = queue.dequeue().await?.unwrap();
+queue.fail(&job.id, "disk on fire".into()).await?;
+
+for dead in queue.list_dead_letter().await? {
+    println!("{} ({}) failed {} times: {:?}", dead.id, dead.name, dead.attempts, dead.error);
+    // back on the queue, attempts reset
+    queue.retry_from_dead_letter(&dead.id).await?;
+}
+
+assert!(queue.list_dead_letter().await?.is_empty());
+assert!(queue.dequeue().await?.is_some());
+# Ok(())
+# }
+```
+
+`Queue::clear` empties the queue but leaves the dead letter queue alone.
+
+## Backends
+
+| Backend | Survives a restart | Shared between processes | Needs |
+|---|---|---|---|
+| `MemoryBackend` | No | No | nothing |
+| `PostgresBackend` | Yes | Yes | a `sqlx::PgPool` or a URL |
+| `RedisBackend` | Yes | Yes | a Redis URL and a key |
+
+All three behave the same: priority order, first in first out within a
+priority, delayed jobs, attempt counting, dead lettering, and no job handed
+to two workers at once.
+
+```rust,no_run
+use std::sync::Arc;
+use toxi::db::sqlx::PgPool;
+use toxi::queue::{MemoryBackend, PostgresBackend, Queue, RedisBackend};
+
+async fn build_queues(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
+    // in memory, short way and long way
+    let dev = Queue::memory();
+    let same = Queue::new(Arc::new(MemoryBackend::new()));
+
+    // Postgres: a pool and a table name. Creates its tables if missing.
+    let pg = Queue::new(Arc::new(PostgresBackend::new(pool, "jobs").await?));
+
+    // or let it open a small pool of its own
+    let pg2 = PostgresBackend::connect("postgres://localhost/app", "jobs").await?;
+
+    // Redis: a URL and a key
+    let redis = Queue::new(Arc::new(
+        RedisBackend::new("redis://127.0.0.1/", "jobs")?.failure_log_len(500),
+    ));
+
+    # let _ = (dev, same, pg, pg2, redis);
     Ok(())
 }
 ```
 
-## Enqueuing Jobs
+- **Memory**: jobs live in this process. Each `MemoryBackend` is its own
+  queue; share one by cloning the `Arc<Queue>`. The worker has to run in
+  the same process as the code that enqueues.
+- **Postgres**: `new` creates the `jobs` and `jobs_dlq` tables and an index
+  if they are missing, and is safe to call on every start from many
+  instances at once. The table name goes into the SQL as written, so use a
+  fixed name from your code, never user input. Each worker task uses one
+  connection per poll.
+- **Redis**: every key is derived from the key you pass (`jobs`,
+  `jobs_scheduled`, `jobs_dlq`, ...). A list of failed attempts that were
+  retried keeps the newest 1000 entries; `failure_log_len` changes that,
+  `0` keeps none. The backend holds one connection and reconnects if Redis
+  drops it; the first call after a drop may fail. Queues written by
+  toxi-queue 3.x use a different key layout, so drain them before
+  upgrading.
 
-Add jobs to the queue for processing:
+To store jobs somewhere else, implement the `QueueBackend` trait; the
+crate's `docs/writing-a-backend.md` walks through it.
 
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
+## From an HTTP handler
+
+Keep the queue in router state, enqueue in the handler and answer right
+away. A worker in the same process does the work:
+
+```rust,no_run
+use std::sync::Arc;
+use std::time::Duration;
 use toxi::prelude::*;
+use toxi::queue::{job::JobWrapper, JobResult, Worker};
 
-async fn enqueue_examples() -> Result<()> {
-    // Get the queue (in a real app, this would come from state)
-    let queue = get_queue("emails").await?;
-    
-    // Create and enqueue an email job
-    let email_job = SendEmailJob {
-        recipient: "user@example.com".to_string(),
-        subject: "Welcome!".to_string(),
-        body: "Thank you for joining our platform.".to_string(),
-    };
-    
-    // Enqueue immediately
-    let job_id = queue.enqueue(email_job).await?;
-    println!("Enqueued email job with ID: {}", job_id);
-    
-    // Enqueue with delay (for scheduled tasks)
-    let delayed_job = SendEmailJob {
-        recipient: "user@example.com".to_string(),
-        subject: "Reminder".to_string(),
-        body: "This is a reminder about your account.".to_string(),
-    };
-    
-    let delayed_job_id = queue.enqueue_delayed(delayed_job, std::time::Duration::from_secs(3600)).await?;
-    println!("Enqueued delayed job with ID: {}", delayed_job_id);
-    
-    // Batch enqueue multiple jobs
-    let jobs = vec![
-        SendEmailJob {
-            recipient: "user1@example.com".to_string(),
-            subject: "Newsletter".to_string(),
-            body: "Here's your weekly newsletter.".to_string(),
-        },
-        SendEmailJob {
-            recipient: "user2@example.com".to_string(),
-            subject: "Newsletter".to_string(),
-            body: "Here's your weekly newsletter.".to_string(),
-        },
-    ];
-    
-    let batch_ids = queue.enqueue_batch(jobs).await?;
-    println!("Enqueued {} jobs in batch", batch_ids.len());
-    
-    Ok(())
-}
-
-async fn get_queue(_name: &str) -> Result<Queue> {
-    // In a real app, this would return the configured queue
-    Ok(Queue::memory())
-}
-
-pub struct Queue {
-    name: String,
-}
-
-impl Queue {
-    pub fn new(name: &str) -> Self {
-        Self { name: name.to_string() }
-    }
-    
-    pub async fn enqueue<T: Job>(&self, _job: T) -> Result<String> {
-        Ok("job_id".to_string())
-    }
-    
-    pub async fn enqueue_delayed<T: Job>(&self, _job: T, _delay: std::time::Duration) -> Result<String> {
-        Ok("delayed_job_id".to_string())
-    }
-    
-    pub async fn enqueue_batch<T: Job>(&self, _jobs: Vec<T>) -> Result<Vec<String>> {
-        Ok(vec!["job1".to_string(), "job2".to_string()])
-    }
+#[derive(Serialize, Deserialize)]
+struct ProcessImage {
+    image_url: String,
 }
 
 #[async_trait::async_trait]
-pub trait Job: Send + Sync + serde::Serialize + serde::de::DeserializeOwned {
-    type Output;
-    async fn execute(self) -> Self::Output;
-}
-```
-
-## Worker Configuration
-
-Set up workers to process jobs:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-use toxi_queue::{Worker, Queue};
-
-async fn start_workers() -> Result<()> {
-    let queue = get_queue("emails").await?;
-    
-    // Create a worker
-    let mut worker = Worker::new(queue);
-    
-    // Configure worker settings
-    worker
-        .set_concurrency(5)  // Process up to 5 jobs concurrently
-        .set_poll_interval(std::time::Duration::from_millis(100))  // Poll every 100ms
-        .set_max_retries(3)  // Retry failed jobs up to 3 times
-        .set_timeout(std::time::Duration::from_secs(30));  // Timeout after 30 seconds
-    
-    // Add error handling
-    worker.on_error(|job_id, error| {
-        eprintln!("Job {} failed: {}", job_id, error);
-        // In a real app, log to monitoring system
-    });
-    
-    // Start processing jobs
-    worker.start().await?;
-    
-    Ok(())
-}
-
-// Graceful shutdown example
-async fn graceful_shutdown_worker() -> Result<()> {
-    let queue = get_queue("emails").await?;
-    let mut worker = Worker::new(queue);
-    
-    worker.set_concurrency(3);
-    
-    // Handle shutdown signal
-    let shutdown_signal = tokio::signal::ctrl_c();
-    
-    tokio::select! {
-        result = worker.start() => {
-            result?;
-        }
-        _ = shutdown_signal => {
-            println!("Shutdown signal received, stopping worker...");
-            worker.stop().await?;
-            println!("Worker stopped gracefully");
-        }
-    }
-    
-    Ok(())
-}
-```
-
-## Job Monitoring
-
-Monitor job queues and their status:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-async fn monitor_jobs() -> Result<()> {
-    let queue = get_queue("emails").await?;
-    
-    // Get queue statistics
-    let stats = queue.stats().await?;
-    println!("Queue Stats:");
-    println!("  Pending: {}", stats.pending);
-    println!("  Running: {}", stats.running);
-    println!("  Completed: {}", stats.completed);
-    println!("  Failed: {}", stats.failed);
-    
-    // Get specific job status
-    let job_status = queue.get_job_status("some-job-id").await?;
-    println!("Job Status: {:?}", job_status);
-    
-    // List recent jobs
-    let recent_jobs = queue.list_recent_jobs(10).await?;
-    for job in recent_jobs {
-        println!("Recent Job: {} - {}", job.id, job.status);
-    }
-    
-    Ok(())
-}
-
-pub struct QueueStats {
-    pub pending: u64,
-    pub running: u64,
-    pub completed: u64,
-    pub failed: u64,
-}
-
-impl Queue {
-    pub async fn stats(&self) -> Result<QueueStats> {
-        Ok(QueueStats {
-            pending: 5,
-            running: 2,
-            completed: 50,
-            failed: 1,
-        })
-    }
-    
-    pub async fn get_job_status(&self, _job_id: &str) -> Result<JobStatus> {
-        Ok(JobStatus::Completed)
-    }
-    
-    pub async fn list_recent_jobs(&self, _limit: usize) -> Result<Vec<ListedJob>> {
-        Ok(vec![
-            ListedJob { id: "job1".to_string(), status: JobStatus::Completed },
-            ListedJob { id: "job2".to_string(), status: JobStatus::Pending },
-        ])
-    }
-}
-
-pub enum JobStatus {
-    Pending,
-    Running,
-    Completed,
-    Failed,
-    Cancelled,
-}
-
-pub struct ListedJob {
-    pub id: String,
-    pub status: JobStatus,
-}
-```
-
-## Retry Logic and Error Handling
-
-Implement robust error handling and retry mechanisms:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-#[derive(Serialize, Deserialize)]
-pub struct RobustJob {
-    pub attempt_number: u32,
-    pub data: String,
-}
-
-#[async_trait::async_trait]
-impl Job for RobustJob {
-    type Output = Result<(), JobError>;
-    
-    async fn execute(self) -> Self::Output {
-        // Simulate a job that might fail occasionally
-        if self.attempt_number < 2 && rand::random::<bool>() {
-            return Err(JobError::TemporaryFailure(
-                "Random failure for demonstration".to_string()
-            ));
-        }
-        
-        // Job succeeded
-        println!("Job executed successfully on attempt {}", self.attempt_number);
+impl Job for ProcessImage {
+    async fn perform(&self) -> JobResult {
+        println!("processing {}", self.image_url);
         Ok(())
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub enum JobError {
-    TemporaryFailure(String),
-    PermanentFailure(String),
-    ValidationError(String),
-}
-
-impl std::fmt::Display for JobError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            JobError::TemporaryFailure(msg) => write!(f, "Temporary failure: {}", msg),
-            JobError::PermanentFailure(msg) => write!(f, "Permanent failure: {}", msg),
-            JobError::ValidationError(msg) => write!(f, "Validation error: {}", msg),
-        }
+    fn name() -> &'static str {
+        "process_image"
     }
 }
 
-impl std::error::Error for JobError {}
-
-// Retry strategy
-pub struct RetryStrategy {
-    pub max_attempts: u32,
-    pub base_delay: std::time::Duration,
-    pub backoff_multiplier: f64,
+#[derive(Clone)]
+struct AppState {
+    queue: Arc<Queue>,
 }
-
-impl RetryStrategy {
-    pub fn calculate_delay(&self, attempt: u32) -> std::time::Duration {
-        let multiplier = self.backoff_multiplier.powf(attempt as f64 - 1.0);
-        let delay_ms = (self.base_delay.as_millis() as f64 * multiplier) as u64;
-        std::time::Duration::from_millis(delay_ms.min(300_000)) // Cap at 5 minutes
-    }
-}
-
-// Example usage with retry strategy
-async fn execute_with_retry(job: RobustJob, strategy: &RetryStrategy) -> Result<()> {
-    let mut attempt = 1;
-    
-    loop {
-        match job.clone().execute().await {
-            Ok(_) => return Ok(()),
-            Err(JobError::PermanentFailure(_)) => {
-                eprintln!("Permanent failure, not retrying");
-                return Err(Error::InternalServerError("Permanent job failure".to_string()));
-            }
-            Err(JobError::TemporaryFailure(_)) | Err(JobError::ValidationError(_)) => {
-                if attempt >= strategy.max_attempts {
-                    eprintln!("Max attempts reached, failing permanently");
-                    return Err(Error::InternalServerError("Job failed after max retries".to_string()));
-                }
-                
-                let delay = strategy.calculate_delay(attempt);
-                println!("Attempt {} failed, retrying in {:?}", attempt, delay);
-                
-                tokio::time::sleep(delay).await;
-                attempt += 1;
-            }
-        }
-    }
-}
-```
-
-## Scheduled Jobs
-
-Schedule jobs to run at specific times:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-#[derive(Serialize, Deserialize)]
-pub struct ScheduledReportJob {
-    pub report_type: String,
-    pub recipient: String,
-    pub schedule_time: String, // ISO 8601 formatted
-}
-
-#[async_trait::async_trait]
-impl Job for ScheduledReportJob {
-    type Output = Result<(), String>;
-    
-    async fn execute(self) -> Self::Output {
-        println!("Generating {} report for {}", self.report_type, self.recipient);
-        
-        // Generate and send report
-        // In a real app, this would connect to reporting systems
-        
-        Ok(())
-    }
-}
-
-// Schedule recurring jobs
-pub struct Scheduler {
-    queue: Queue,
-}
-
-impl Scheduler {
-    pub fn new(queue: Queue) -> Self {
-        Self { queue }
-    }
-    
-    pub async fn schedule_daily_report(&self, recipient: String) -> Result<()> {
-        // Calculate next occurrence (tomorrow at 9 AM)
-        let tomorrow = chrono::Local::now()
-            .date_naive()
-            .succ_opt()
-            .unwrap()
-            .and_hms_opt(9, 0, 0)
-            .unwrap();
-        
-        let job = ScheduledReportJob {
-            report_type: "daily_summary".to_string(),
-            recipient,
-            schedule_time: tomorrow.and_utc().to_rfc3339(),
-        };
-        
-        // Enqueue for tomorrow morning
-        self.queue.enqueue_delayed(
-            job,
-            std::time::Duration::from_secs(24 * 3600) // 24 hours
-        ).await?;
-        
-        Ok(())
-    }
-    
-    pub async fn schedule_weekly_report(&self, recipient: String) -> Result<()> {
-        // Schedule for next Monday at 10 AM
-        let now = chrono::Local::now();
-        let days_until_monday = (7 - now.weekday().num_days_from_monday()) % 7;
-        let next_monday = now.date_naive()
-            .with_days_added(days_until_monday as u32)
-            .and_hms_opt(10, 0, 0)
-            .unwrap();
-        
-        let job = ScheduledReportJob {
-            report_type: "weekly_summary".to_string(),
-            recipient,
-            schedule_time: next_monday.and_utc().to_rfc3339(),
-        };
-        
-        let delay_seconds = (next_monday.and_utc() - chrono::Utc::now()).num_seconds() as u64;
-        self.queue.enqueue_delayed(job, std::time::Duration::from_secs(delay_seconds)).await?;
-        
-        Ok(())
-    }
-}
-```
-
-## Job Dependencies
-
-Chain jobs that depend on each other:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-#[derive(Serialize, Deserialize)]
-pub struct ProcessUserDataJob {
-    pub user_id: String,
-}
-
-#[async_trait::async_trait]
-impl Job for ProcessUserDataJob {
-    type Output = Result<String, String>; // Returns processed data ID
-    
-    async fn execute(self) -> Self::Output {
-        println!("Processing user data for: {}", self.user_id);
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        Ok(format!("processed_data_{}", self.user_id))
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct SendNotificationJob {
-    pub user_id: String,
-    pub processed_data_id: String,
-}
-
-#[async_trait::async_trait]
-impl Job for SendNotificationJob {
-    type Output = Result<(), String>;
-    
-    async fn execute(self) -> Self::Output {
-        println!("Sending notification to {} about {}", 
-                 self.user_id, self.processed_data_id);
-        Ok(())
-    }
-}
-
-// Chain jobs with dependencies
-pub struct JobChainer {
-    queue: Queue,
-}
-
-impl JobChainer {
-    pub fn new(queue: Queue) -> Self {
-        Self { queue }
-    }
-    
-    pub async fn process_user_with_notification(&self, user_id: String) -> Result<()> {
-        // First job processes user data and returns an ID
-        let process_job = ProcessUserDataJob {
-            user_id: user_id.clone(),
-        };
-        
-        let process_job_id = self.queue.enqueue(process_job).await?;
-        
-        // Second job waits for the first to complete
-        // In a real implementation, this would use job callbacks or a workflow system
-        tokio::spawn({
-            let queue = self.queue.clone();
-            let user_id_clone = user_id;
-            async move {
-                // Poll for job completion (simplified)
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                
-                let notification_job = SendNotificationJob {
-                    user_id: user_id_clone,
-                    processed_data_id: format!("processed_data_{}", user_id_clone),
-                };
-                
-                queue.enqueue(notification_job).await.ok();
-            }
-        });
-        
-        Ok(())
-    }
-}
-```
-
-## Performance Considerations
-
-Optimize job processing for performance:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-pub struct JobProcessorConfig {
-    pub concurrency: usize,
-    pub batch_size: usize,
-    pub memory_limit_mb: usize,
-    pub timeout_seconds: u64,
-}
-
-impl JobProcessorConfig {
-    pub fn production_defaults() -> Self {
-        Self {
-            concurrency: num_cpus::get(), // Use all CPU cores
-            batch_size: 10,               // Process jobs in batches
-            memory_limit_mb: 512,         // Limit memory usage
-            timeout_seconds: 300,         // 5 minute timeout
-        }
-    }
-    
-    pub fn development_defaults() -> Self {
-        Self {
-            concurrency: 2,
-            batch_size: 5,
-            memory_limit_mb: 128,
-            timeout_seconds: 60,
-        }
-    }
-}
-
-// Memory-efficient job processor
-pub struct MemoryEfficientProcessor<J: Job> {
-    queue: Queue,
-    config: JobProcessorConfig,
-    phantom: std::marker::PhantomData<J>,
-}
-
-impl<J: Job> MemoryEfficientProcessor<J> {
-    pub fn new(queue: Queue, config: JobProcessorConfig) -> Self {
-        Self {
-            queue,
-            config,
-            phantom: std::marker::PhantomData,
-        }
-    }
-    
-    pub async fn process_batch(&self) -> Result<()> {
-        // Fetch and process jobs in memory-conscious way
-        for _ in 0..self.config.batch_size {
-            // Process individual job with memory limits
-            // Implementation would handle memory monitoring
-        }
-        
-        Ok(())
-    }
-}
-```
-
-## Error Recovery and Monitoring
-
-Implement robust error recovery:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
-
-pub struct JobRecoverySystem {
-    dead_letter_queue: Queue,
-    monitoring_client: MonitoringClient,
-}
-
-impl JobRecoverySystem {
-    pub fn new(dead_letter_queue: Queue, monitoring_client: MonitoringClient) -> Self {
-        Self {
-            dead_letter_queue,
-            monitoring_client,
-        }
-    }
-    
-    pub async fn handle_failed_job<T: Job>(&self, job: T, error: JobError) -> Result<()> {
-        // Log the error
-        self.monitoring_client.log_error(&error.to_string()).await;
-        
-        // Move to dead letter queue for manual inspection
-        self.dead_letter_queue.enqueue(DeadLetterJob {
-            original_job: serde_json::to_value(&job)?,
-            error: error.to_string(),
-            failed_at: chrono::Utc::now().to_rfc3339(),
-        }).await?;
-        
-        Ok(())
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct DeadLetterJob {
-    pub original_job: serde_json::Value,
-    pub error: String,
-    pub failed_at: String,
-}
-
-pub struct MonitoringClient;
-
-impl MonitoringClient {
-    pub async fn log_error(&self, _error: &str) {
-        // In a real app, send to monitoring system like Sentry, Datadog, etc.
-        println!("Error logged: {}", _error);
-    }
-}
-```
-
-## Integration with HTTP Handlers
-
-Trigger jobs from HTTP requests:
-
-```rust,ignore
-// Sketch, not the toxi-queue API: see "A whole program" above.
-use toxi::prelude::*;
 
 #[derive(Deserialize)]
-pub struct EmailRequest {
-    pub to: String,
-    pub subject: String,
-    pub body: String,
+struct Upload {
+    image_url: String,
 }
 
-// HTTP handler that triggers a background job
-async fn send_email_handler(
-    Json(request): Json<EmailRequest>,
-    State(queue): State<Queue>
-) -> Result<Response> {
-    let job = SendEmailJob {
-        recipient: request.to,
-        subject: request.subject,
-        body: request.body,
-    };
-    
-    let job_id = queue.enqueue(job).await
-        .map_err(|e| Error::InternalServerError(format!("Failed to queue email: {}", e)))?;
-    
-    Ok(json_response!({
-        "status": "queued",
-        "job_id": job_id,
-        "message": "Email queued for sending"
-    }))
+async fn upload(State(state): State<AppState>, Json(body): Json<Upload>) -> AnyResult<Response> {
+    let job = JobWrapper::new(&ProcessImage { image_url: body.image_url })?;
+    let id = state.queue.enqueue(job).await?;
+    Ok(Response::json_val(json!({ "status": "queued", "job": id })))
 }
 
-// Check job status endpoint
-async fn check_job_status(
-    Path(job_id): Path<String>,
-    State(queue): State<Queue>
-) -> Result<Response> {
-    let status = queue.get_job_status(&job_id).await
-        .map_err(|e| Error::InternalServerError(format!("Failed to get job status: {}", e)))?;
-    
-    Ok(json_response!({
-        "job_id": job_id,
-        "status": match status {
-            JobStatus::Pending => "pending",
-            JobStatus::Running => "running", 
-            JobStatus::Completed => "completed",
-            JobStatus::Failed => "failed",
-            JobStatus::Cancelled => "cancelled",
-        }
-    }))
+async fn stats(State(state): State<AppState>) -> AnyResult<Response> {
+    Ok(Response::json(state.queue.get_stats().await))
+}
+
+async fn dead_letters(State(state): State<AppState>) -> AnyResult<Response> {
+    Ok(Response::json(state.queue.list_dead_letter().await?))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let queue = Arc::new(Queue::memory());
+
+    let _worker = Worker::new(queue.clone())
+        .register::<ProcessImage>()
+        .poll_interval(Duration::from_secs(1))
+        .spawn();
+
+    let mut router = Router::new();
+    router.post("/upload", upload);
+    router.get("/jobs/stats", stats);
+    router.get("/jobs/dead", dead_letters);
+    router.with_state(AppState { queue });
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }
 ```
 
-## Summary
+`AnyResult<Response>` lets `?` take a `QueueError` directly and answers
+500 on error.
 
-Background jobs in Toxi provide:
+## Statistics
 
-- **Asynchronous Processing**: Handle long-running tasks without blocking requests
-- **Reliability**: Built-in retry logic and error handling
-- **Scalability**: Concurrency controls and resource management
-- **Monitoring**: Job status tracking and statistics
-- **Scheduling**: Delayed execution and recurring tasks
-- **Integration**: Easy to trigger from HTTP handlers
+`Queue::get_stats` returns a `QueueStats`:
 
-Jobs are essential for building responsive applications that need to handle time-consuming operations while keeping the user experience smooth.
+| Field | What it counts |
+|---|---|
+| `total_enqueued` | jobs enqueued |
+| `total_processed` | jobs completed |
+| `total_failed` | failures reported with `fail` |
+| `total_retried` | jobs sent back with `retry` |
+| `total_reclaimed` | jobs put back by `reclaim` |
+| `pending_count` | jobs waiting to run |
+| `running_count` | jobs handed out and not yet finished |
+| `dead_letter_count` | jobs in the dead letter queue |
+
+The first five only go up. `clear` resets everything except
+`dead_letter_count`.
+
+These numbers count what this `Queue` value did in this process. They are
+not read from the backend: with several processes each sees only its own
+share, and a new `Queue` starts at zero. For whole-queue numbers use
+`count_pending()` and `count_running()`, which ask the backend (`None` when
+a backend does not offer the count):
+
+```rust
+# use toxi::queue::Queue;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let queue = Queue::memory();
+let backlog = queue.count_pending().await?;
+let busy = queue.count_running().await?;
+println!("waiting: {backlog:?}, running: {busy:?}");
+# Ok(())
+# }
+```
+
+A `running_count` that keeps rising, with `total_reclaimed` rising too,
+usually means workers are dying mid-job.
+
+## Configuration and the CLI
+
+`toxi.toml` has a `[queue]` section, read into `config.queue`:
+
+| Key | Default |
+|---|---|
+| `driver` | empty (`"memory"`, `"redis"` or `"postgres"`) |
+| `redis_url` | empty |
+| `workers` | number of CPUs |
+
+The queue crate does not read it: your `main` uses these values to pick a
+backend and a worker count. The CLI reads it to find the shared queue:
+
+```bash
+toxi generate job SendWelcomeEmail
+toxi queue list    # pending, running and dead letter counts
+toxi queue dlq     # dead lettered jobs with their errors
+toxi queue clear
+```
+
+These open the queue named `jobs` in Redis (`[queue] redis_url`) or
+Postgres (`[database] url`). With `driver = "memory"` there is no shared
+queue to open, and they say so. Run your own worker, with your job types
+registered, to process jobs.
+
+## Gotchas
+
+- Register every job type on every worker, or its jobs fail as
+  unregistered and end up dead lettered.
+- Pin `name()` on any job that can sit in a Postgres or Redis queue across
+  a refactor.
+- `max_retries` is total runs. `1` means no retry.
+- Delays, backoff and schedules are whole seconds; cron is UTC and has six
+  fields.
+- Keep `reclaim_after` longer than your slowest job.
+- `get_stats` is per process. Use `count_pending` for backlog alerts.
