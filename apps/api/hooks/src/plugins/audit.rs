@@ -28,9 +28,7 @@ impl AuditPlugin {
 #[async_trait::async_trait]
 impl toxi_plugin::Plugin for AuditPlugin {
     fn info(&self) -> toxi_plugin::PluginInfo {
-        let mut info = self.info.clone();
-        info.enabled = true;
-        info
+        self.info.clone()
     }
 
     async fn hook(&self, hook: toxi_plugin::PluginHook) -> toxi_plugin::HookResult {
