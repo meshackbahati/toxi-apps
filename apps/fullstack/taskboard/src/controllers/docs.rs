@@ -54,7 +54,7 @@ pub async fn favicon(_req: Request) -> Result<Response> {
         std::fs::read("public/images/toxi.svg").map_err(|_| Error::NotFound("icon".to_string()))?;
     let res = http::Response::builder()
         .header(http::header::CONTENT_TYPE, "image/svg+xml")
-        .body(http_body_util::Full::new(bytes::Bytes::from(content)).map_err(|e| match e {}).boxed())
+        .body(toxi_core::Body::from(bytes::Bytes::from(content)))
         .map_err(|e| Error::InternalServerError(format!("build: {e}")))?;
     Ok(toxi_core::ToxiResponse::new(res))
 }

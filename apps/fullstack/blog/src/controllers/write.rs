@@ -103,7 +103,7 @@ pub async fn submit(
     let res = http::Response::builder()
         .status(http::StatusCode::SEE_OTHER)
         .header(http::header::LOCATION, "/")
-        .body(http_body_util::Full::new(bytes::Bytes::new()).map_err(|e| match e {}).boxed())
+        .body(toxi_core::Body::from(bytes::Bytes::new()))
         .map_err(|e| Error::InternalServerError(format!("build: {e}")))?;
     Ok(toxi_core::ToxiResponse::new(res))
 }

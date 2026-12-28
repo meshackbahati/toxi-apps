@@ -25,9 +25,7 @@ mod tests {
             .uri("/hook")
             .header("content-type", "application/json")
             .body(
-                http_body_util::Full::new(bytes::Bytes::from(br#"{"a":1}"#.to_vec()))
-                    .map_err(|e| match e {})
-                    .boxed(),
+                toxi_core::Body::from(bytes::Bytes::from(br#"{"a":1}"#.to_vec())),
             )
             .unwrap();
         let res = hook(req).await.unwrap();

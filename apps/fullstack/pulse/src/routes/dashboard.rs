@@ -41,7 +41,7 @@ pub async fn prometheus(_req: Request) -> Result<Response> {
     let body = toxi_utils::metrics::render_prometheus();
     let res = http::Response::builder()
         .header(http::header::CONTENT_TYPE, "text/plain; version=0.0.4")
-        .body(http_body_util::Full::new(bytes::Bytes::from(body)).map_err(|e| match e {}).boxed())
+        .body(toxi_core::Body::from(bytes::Bytes::from(body)))
         .map_err(|e| Error::InternalServerError(format!("build: {e}")))?;
     Ok(toxi_core::ToxiResponse::new(res))
 }

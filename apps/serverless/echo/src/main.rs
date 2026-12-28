@@ -12,5 +12,5 @@ async fn main() -> Result<()> {
     router.post("/hook", routes::hook::hook);
     router.get("/health", routes::health::health_check);
     println!("Echo on http://127.0.0.1:3002");
-    Server::new(router).listen("127.0.0.1:3002".parse().unwrap()).await
+    Server::new(router).listen("127.0.0.1:3002").await
 }

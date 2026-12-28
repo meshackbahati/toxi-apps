@@ -41,7 +41,7 @@ pub async fn download(req: Request) -> Result<Response> {
     let res = http::Response::builder()
         .header(http::header::CONTENT_TYPE, "application/octet-stream")
         .header(http::header::CONTENT_LENGTH, data.len())
-        .body(http_body_util::Full::new(bytes::Bytes::from(data)).map_err(|e| match e {}).boxed())
+        .body(toxi_core::Body::from(bytes::Bytes::from(data)))
         .map_err(|e| Error::InternalServerError(format!("build: {e}")))?;
     Ok(toxi_core::ToxiResponse::new(res))
 }

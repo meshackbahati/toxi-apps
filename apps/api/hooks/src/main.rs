@@ -46,7 +46,7 @@ async fn main() -> Result<()> {
     let mut router = router;
     router.with_state(state);
     println!("Hooks on http://127.0.0.1:3008");
-    Server::new(router).listen("127.0.0.1:3008".parse().unwrap()).await
+    Server::new(router).listen("127.0.0.1:3008").await
 }
 
 #[cfg(test)]
@@ -77,9 +77,7 @@ mod boot_tests {
             .method("GET")
             .uri("/demo")
             .body(
-                http_body_util::Full::new(bytes::Bytes::new())
-                    .map_err(|e| match e {})
-                    .boxed(),
+                toxi_core::Body::from(bytes::Bytes::new()),
             )
             .unwrap();
         req.extensions_mut().insert(state.clone());

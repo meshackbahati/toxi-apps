@@ -60,7 +60,7 @@ fn redirect_to(url: &str) -> Result<Response> {
     let res = http::Response::builder()
         .status(http::StatusCode::FOUND)
         .header(http::header::LOCATION, url)
-        .body(http_body_util::Full::new(bytes::Bytes::new()).map_err(|e| match e {}).boxed())
+        .body(toxi_core::Body::from(bytes::Bytes::new()))
         .map_err(|e| Error::InternalServerError(format!("build: {e}")))?;
     Ok(toxi_core::ToxiResponse::new(res))
 }

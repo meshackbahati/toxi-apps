@@ -35,7 +35,7 @@ async fn main() -> Result<()> {
     // Recorder wraps the router so every request is counted.
     let recorded = middleware::Recorder::new(router);
     println!("Pulse on http://127.0.0.1:3007");
-    Server::new(recorded).listen("127.0.0.1:3007".parse().unwrap()).await
+    Server::new(recorded).listen("127.0.0.1:3007").await
 }
 
 #[cfg(test)]

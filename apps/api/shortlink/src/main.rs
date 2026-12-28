@@ -54,9 +54,7 @@ mod boot_tests {
             .uri(uri)
             .header("content-type", "application/json")
             .body(
-                http_body_util::Full::new(bytes::Bytes::from(body.to_vec()))
-                    .map_err(|e| match e {})
-                    .boxed(),
+                toxi_core::Body::from(bytes::Bytes::from(body.to_vec())),
             )
             .unwrap();
         req.extensions_mut().insert(state.clone());

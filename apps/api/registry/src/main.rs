@@ -49,7 +49,7 @@ async fn main() -> Result<()> {
     let mut router = router;
     router.with_state(state);
     println!("Registry on http://127.0.0.1:3009");
-    Server::new(router).listen("127.0.0.1:3009".parse().unwrap()).await
+    Server::new(router).listen("127.0.0.1:3009").await
 }
 
 #[cfg(test)]
@@ -63,9 +63,7 @@ mod boot_tests {
             .uri(uri)
             .header("content-type", "application/json")
             .body(
-                http_body_util::Full::new(bytes::Bytes::from(body.to_vec()))
-                    .map_err(|e| match e {})
-                    .boxed(),
+                toxi_core::Body::from(bytes::Bytes::from(body.to_vec())),
             )
             .unwrap();
         req.extensions_mut().insert(state.clone());
