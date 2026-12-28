@@ -13,7 +13,7 @@ Both Dockerfiles assume the app reads its address from `toxi_config::Config` (as
 ## 1. Basic Dockerfile (single-stage)
 
 ```dockerfile
-FROM rust:1.89-bookworm
+FROM rust:1.94-bookworm
 WORKDIR /app
 
 COPY . .
@@ -31,7 +31,7 @@ Use this for quick experiments only. It produces large images.
 
 ```dockerfile
 # Build stage
-FROM rust:1.89-bookworm AS builder
+FROM rust:1.94-bookworm AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./

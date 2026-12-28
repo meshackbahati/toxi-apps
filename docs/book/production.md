@@ -434,7 +434,7 @@ Deploy your application with various strategies:
 
 ```bash
 # Dockerfile for production deployment
-FROM rust:1.92-bookworm AS builder
+FROM rust:1.94-bookworm AS builder
 
 WORKDIR /app
 COPY . .

@@ -25,7 +25,7 @@ eb create toxi-production --instance-type t3.medium --scale 2
 
 Dockerfile:
 ```dockerfile
-FROM rust:1.92-slim-bookworm AS builder
+FROM rust:1.94-slim-bookworm AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release
