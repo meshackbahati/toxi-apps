@@ -4,8 +4,9 @@ This directory contains the complete documentation for the Toxi web framework, i
 
 ## Documentation Structure
 
-- `/book/` - Source files for the Toxi book (in Markdown format)
-- `/book-output/` - Generated HTML documentation (created by mdBook)
+- `book/`: source files for the Toxi book (Markdown, with `book.toml` and `SUMMARY.md`)
+- `book/book/`: generated HTML (created by mdBook, the `build-dir` set in `book.toml`)
+- the other `.md` files here: standalone guides, readable on GitHub as they are
 
 ## Generating HTML Documentation
 
@@ -16,8 +17,10 @@ The documentation is written in Markdown format and can be converted to a static
 You need to have Rust and Cargo installed. Then install mdBook:
 
 ```bash
-cargo install mdbook
+cargo install mdbook --version 0.4.40
 ```
+
+0.4.40 is the version CI builds the book with.
 
 ### Building the Documentation
 
@@ -28,13 +31,10 @@ cd docs/book
 mdbook build
 ```
 
-The generated HTML documentation will be available in the `book-output` directory.
+The generated HTML documentation will be available in `docs/book/book/`.
 
-Alternatively, you can use the provided script:
-
-```bash
-cd docs/book && mdbook build
-```
+From the repository root, `mdbook build docs/book` does the same, and
+`--dest-dir <dir>` puts the output somewhere else.
 
 ### Serving Documentation Locally
 
@@ -51,36 +51,23 @@ This will start a local server and open the documentation in your browser.
 
 The documentation book covers:
 
-- Introduction to Toxi
-- Installation and Setup
-- Hello World Example
-- Routing
-- Request Handling
-- Request Extractors
-- Response System
-- Template Engine
-- Middleware
-- Database ORM
-- Authentication
-- Background Jobs
-- Real-time Features
-- API Versioning
-- CLI Tools
-- Testing
-- Plugins
-- GraphQL Integration
-- Production Setup
-- Performance Optimization
-- Features Overview
+- Getting started: installation, hello world, routing
+- Core concepts: requests, responses, extractors, middleware, configuration, architecture, error handling
+- Advanced features: the ORM, authentication, templates, uploads and storage, background jobs, real-time, gRPC, the HTTP client, serverless, observability, API versioning
+- Ecosystem: the CLI, testing, OpenAPI, plugins, and a reference for each subcrate
+- Deployment: upgrading to 4.0, migration guides, production and Docker setup
+
+`book/SUMMARY.md` is the full table of contents.
 
 ## Contributing to Documentation
 
 To contribute to the documentation:
 
-1. Edit the Markdown files in the `/book/` directory
+1. Edit the Markdown files in the `book/` directory (or the guides beside it)
 2. Preview your changes by running `mdbook serve`
-3. Submit a pull request with your changes
+3. Check that the Rust examples still compile: every page is a doctest of the `docs-check` crate, so run `cargo test --doc` in `docs-check/`
+4. Submit a pull request with your changes
 
 ## License
 
-The documentation is licensed under the MIT OR Apache-2.0 dual license.
+The documentation is licensed under Apache-2.0, like the rest of the repository.
