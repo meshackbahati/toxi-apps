@@ -1,893 +1,742 @@
 # Real-time Features
 
-Real-time features enable live updates, bidirectional communication, and interactive experiences in your Toxi applications. This chapter covers WebSocket support, Server-Sent Events (SSE), and pub/sub messaging.
+Toxi has three ways to push data to a browser: WebSockets, server-sent
+events (SSE), and an in-process pub/sub bus that either of them can read
+from.
 
-## Overview
+The pieces come from two crates. `toxi-core` does the HTTP side: the
+`WebSocketUpgrade` extractor, the `WebSocket` frame type, and
+`Response::event_stream` for SSE. `toxi-realtime` keeps track of what is
+connected: a `WebSocketManager` with rooms and per-user sends, a `PubSub`
+of named channels, and `SseEvent` for the SSE wire format.
 
-Real-time features in Toxi include:
-- WebSocket connections for bidirectional communication
-- Server-Sent Events for unidirectional server-to-client updates
-- Pub/Sub messaging for event distribution
-- Live updates and notifications
-- Real-time collaboration features
+## Enabling it
 
-## What the crate gives you
+```toml
+[dependencies]
+toxi = { version = "4", features = ["realtime", "ws"] }
+tokio = { version = "1", features = ["full"] }
+serde_json = "1"
+```
 
-`toxi-realtime` holds the server side of push: a `WebSocketManager` of live
-connections with rooms and per-user sends, an in-process `PubSub`, and
-`SseEvent` formatting. Upgrading the request is `toxi-core`'s
-`WebSocketUpgrade`, and the read and write loop over the socket is yours.
-Everything runs in one process; put Redis or NATS between instances if you
-run more than one.
+`realtime` brings in `toxi-realtime` as `toxi::realtime`. `ws` turns on
+frame handling in `toxi-core`, which gives you `toxi::ws::WebSocket` and
+`WebSocketUpgrade::on_upgrade_socket`. `features = ["full"]` includes both.
+`toxi-realtime` has no feature flags of its own.
+
+`toxi::prelude::*` brings in `WebSocketUpgrade`, `WebSocketManager`,
+`Body` and `BodySender`. `serde_json` is only needed for the `json!` values
+the examples pass around.
+
+## A whole program
+
+A chat room over WebSocket, plus an SSE feed of announcements. Anyone can
+`POST /announce`; the text goes to every chat socket and to every
+`EventSource` listening on `/events`.
+
+```rust,no_run
+use std::sync::Arc;
+use toxi::prelude::*;
+use toxi::realtime::{Message, PubSub, RealtimeError, Received, SseConfig, SseEvent};
+
+#[derive(Clone)]
+struct AppState {
+    sockets: Arc<WebSocketManager>,
+    bus: Arc<PubSub>,
+}
+
+#[derive(Deserialize)]
+struct Who {
+    name: String,
+}
+
+async fn chat(
+    ws: WebSocketUpgrade,
+    Query(who): Query<Who>,
+    State(state): State<AppState>,
+) -> Response {
+    let manager = state.sockets.clone();
+
+    ws.on_upgrade_socket(move |mut socket, _extensions| async move {
+        let (conn, mut sub) = manager.connect(Some(who.name.clone())).await;
+        let rooms = manager.room_manager();
+        rooms.join_room("lobby", conn.id.clone()).await.ok();
+
+        loop {
+            tokio::select! {
+                incoming = socket.recv() => match incoming {
+                    Some(Ok(toxi::ws::Message::Text(text))) => {
+                        let line = Message::text(format!("{}: {text}", who.name));
+                        rooms.broadcast_to_room("lobby", line, &manager).await.ok();
+                    }
+                    Some(Ok(toxi::ws::Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                },
+                outgoing = sub.recv() => match outgoing {
+                    Ok(Received::Message(msg)) => {
+                        let Ok(frame) = msg.to_ws_message() else { continue };
+                        // a push, not a reply, so write it now
+                        if socket.send(frame).await.is_err() || socket.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Received::Lagged { count }) => {
+                        eprintln!("{} missed {count} messages", who.name);
+                    }
+                    Err(_) => break,
+                },
+            }
+        }
+
+        manager.remove_connection(&conn.id).await;
+    })
+}
+
+async fn events(State(state): State<AppState>) -> Response {
+    let mut sub = state.bus.subscribe("announcements").await;
+    let (tx, body) = Body::channel();
+    let keep_alive = SseConfig::default().keep_alive;
+
+    tokio::spawn(async move {
+        let mut ping = tokio::time::interval(keep_alive);
+        loop {
+            let chunk = tokio::select! {
+                got = sub.recv() => match got {
+                    Ok(event) => SseEvent::new(event.data["text"].as_str().unwrap_or_default())
+                        .event("announcement")
+                        .id(event.id)
+                        .to_sse_string(),
+                    Err(RealtimeError::Lagged(_)) => continue,
+                    Err(_) => break,
+                },
+                // a comment line; also how we notice the client left
+                _ = ping.tick() => ": ping\n\n".to_string(),
+            };
+            if tx.send(chunk).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    Response::event_stream(body)
+}
+
+#[derive(Deserialize)]
+struct Announce {
+    text: String,
+}
+
+async fn announce(State(state): State<AppState>, Json(a): Json<Announce>) -> AnyResult<Response> {
+    let listeners = state
+        .bus
+        .publish_message("announcements", json!({ "text": a.text }))
+        .await?;
+    // PartialSend only means some socket was already closing
+    state.sockets.broadcast(Message::text(format!("** {}", a.text))).await.ok();
+    Ok(Response::json_val(json!({ "sse_listeners": listeners })))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let state = AppState {
+        sockets: Arc::new(WebSocketManager::new()),
+        bus: Arc::new(PubSub::new()),
+    };
+
+    let mut router = Router::new();
+    router.get("/ws", chat);
+    router.get("/events", events);
+    router.post("/announce", announce);
+    router.with_state(state);
+
+    Server::new(router).listen("127.0.0.1:3000").await
+}
+```
+
+The browser side:
+
+```javascript
+const ws = new WebSocket('ws://localhost:3000/ws?name=alice');
+ws.onmessage = (e) => console.log(e.data);
+ws.onopen = () => ws.send('hello');
+
+const es = new EventSource('/events');
+es.addEventListener('announcement', (e) => console.log(e.data));
+```
+
+The rest of the chapter takes these pieces one at a time.
+
+## WebSocket endpoints
+
+`WebSocketUpgrade` is an extractor. It succeeds when the request carries
+`Upgrade: websocket` (in any case) and a `Sec-WebSocket-Key`, and answers
+400 otherwise. `on_upgrade_socket` returns the `101 Switching Protocols`
+response at once and spawns a task that runs your closure with the socket
+once the handshake is done. The closure also gets the request's
+extensions.
+
+```rust,no_run
+use toxi::prelude::*;
+use toxi::ws::Message;
+
+async fn echo(ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade_socket(|mut socket, _extensions| async move {
+        while let Some(Ok(msg)) = socket.recv().await {
+            match msg {
+                Message::Text(_) | Message::Binary(_) => {
+                    if socket.send(msg).await.is_err() {
+                        break;
+                    }
+                }
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut router = Router::new();
+    router.get("/echo", echo);
+    Server::new(router).listen("127.0.0.1:3000").await
+}
+```
+
+`toxi::ws::Message` is tungstenite's frame type, re-exported, so
+`Message::Text("hi".into())`, `msg.is_text()` and `msg.is_close()` work as
+usual.
+
+The socket's methods:
+
+| Method | Does |
+|---|---|
+| `recv()` | The next frame, or `None` once the connection is done |
+| `send(msg)` | Sends a frame |
+| `flush()` | Writes queued frames now |
+| `close()` | Sends a close frame and flushes |
+| `get_mut()` / `into_inner()` | The `tokio_tungstenite` stream underneath |
+
+Until the first `recv`, every `send` is written straight away, so a socket
+that only pushes works as you would expect. After that, sends are queued
+and written when the next `recv` is about to wait for input, which is what
+lets one wakeup answer a pipelined client. When you send something that
+is not a reply to what you just read (a broadcast arriving from elsewhere,
+as in the chat above), call `flush()` after it.
+
+To change frame and message size limits, pass a `WebSocketConfig` to
+`on_upgrade_socket_with`:
+
+```rust,no_run
+use toxi::prelude::*;
+use toxi::ws::WebSocketConfig;
+
+async fn uploads(ws: WebSocketUpgrade) -> Response {
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(1 << 20);
+
+    ws.on_upgrade_socket_with(Some(config), |mut socket, _extensions| async move {
+        while let Some(Ok(_frame)) = socket.recv().await {}
+    })
+}
+# fn main() {}
+```
+
+### Authenticate before the upgrade
+
+Once the 101 has gone out there is no HTTP response left to send, so a
+rejection after that point has to be a close frame. Check credentials in
+the handler, before calling `on_upgrade_socket`, and return an error
+instead:
+
+```rust,no_run
+use toxi::prelude::*;
+
+#[derive(Deserialize)]
+struct Ticket {
+    token: String,
+}
+
+async fn private(ws: WebSocketUpgrade, Query(t): Query<Ticket>) -> Result<Response> {
+    if t.token != "let-me-in" {
+        return Err(Error::Unauthorized("bad token".into()));
+    }
+    Ok(ws.on_upgrade_socket(|mut socket, _extensions| async move {
+        socket.send("welcome".into()).await.ok();
+    }))
+}
+# fn main() {}
+```
+
+The handshake does not look at `Origin` or `Sec-WebSocket-Protocol`. Read
+them in the handler if you need them.
+
+### The raw connection
+
+`on_upgrade` hands the closure the raw `hyper::upgrade::Upgraded` stream
+instead of a `WebSocket`, for speaking some other protocol over the
+upgraded connection. It is there without the `ws` feature too.
+
+## Keeping track of connections
+
+A socket task only knows its own socket. `WebSocketManager` is the
+registry that lets code handling one request send to sockets opened by
+others.
+
+Each connection is two halves. `WebSocketConnection` is the sending half;
+everything sent to it, by you, by `broadcast` or by `send_to_user`, comes
+out of its `Subscription`, which your socket task reads and writes to the
+client. `manager.connect(user_id)` makes both and registers the
+connection:
 
 ```rust
-use toxi_realtime::{Message, Received, WebSocketManager};
+use toxi::realtime::{Message, Received, WebSocketError, WebSocketManager};
 
 # #[tokio::main]
 # async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let manager = WebSocketManager::new();
-let (_conn, mut sub) = manager.connect(Some("alice".into())).await;
 
-manager.send_to_user("alice", Message::text("hi")).await?;
+let (alice, mut alice_sub) = manager.connect(Some("alice".into())).await;
+let (_anon, mut anon_sub) = manager.connect(None).await;
+assert_eq!(manager.connection_count().await, 2);
 
-match sub.recv().await? {
-    Received::Message(msg) => assert_eq!(msg.as_text(), Some("hi")),
-    Received::Lagged { count } => println!("missed {count}"),
+manager.broadcast(Message::text("everyone")).await?;
+manager.send_to_user("alice", Message::text("just you")).await?;
+
+match alice_sub.recv().await? {
+    Received::Message(m) => assert_eq!(m.as_text(), Some("everyone")),
+    Received::Lagged { count } => panic!("dropped {count}"),
 }
+match alice_sub.recv().await? {
+    Received::Message(m) => assert_eq!(m.as_text(), Some("just you")),
+    Received::Lagged { count } => panic!("dropped {count}"),
+}
+assert!(matches!(anon_sub.recv().await?, Received::Message(_)));
+
+// nobody by that name
+let err = manager.send_to_user("bob", Message::text("hi")).await.unwrap_err();
+assert!(matches!(err, WebSocketError::UserNotConnected(_)));
+
+manager.remove_connection(&alice.id).await;
+assert_eq!(manager.connection_count().await, 1);
 # Ok(())
 # }
 ```
 
-A connection buffers a fixed number of messages
-(`DEFAULT_CHANNEL_CAPACITY`); a client that falls behind loses the oldest
-and gets `Received::Lagged` on its next read.
+`connect` returns the connection as an `Arc<WebSocketConnection>`, with a
+generated `id` and the `user_id` you gave it. One user can have several
+connections (two tabs); `send_to_user` reaches all of them.
 
-The sections below are older design material and do not match the crate.
+You can also build the pair yourself and register it, which is the same
+thing in two steps:
 
-## WebSocket Support
-
-WebSockets provide full-duplex communication channels over a single TCP connection:
-
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-use toxi_realtime::websocket::{WebSocket, Message, WebSocketHandler};
-
-async fn websocket_handler(ws: WebSocket) -> Result<()> {
-    // Set up message handler
-    ws.on_message(|msg| async move {
-        match msg {
-            Message::Text(text) => {
-                println!("Received text: {}", text);
-                
-                // Echo the message back
-                Ok(Message::Text(format!("Echo: {}", text)))
-            }
-            Message::Binary(data) => {
-                println!("Received binary: {} bytes", data.len());
-                
-                // Echo the binary data back
-                Ok(Message::Binary(data))
-            }
-            Message::Ping(data) => {
-                // Respond with pong
-                Ok(Message::Pong(data))
-            }
-            Message::Pong(_) => {
-                // Pong received, usually no action needed
-                Ok(Message::Pong(vec![]))
-            }
-            Message::Close(frame) => {
-                // Close frame received
-                Ok(Message::Close(frame))
-            }
-        }
-    }).await?;
-    
-    // Handle connection close
-    ws.on_close(|reason| async move {
-        println!("WebSocket closed: {:?}", reason);
-    }).await?;
-    
-    Ok(())
-}
-
-// WebSocket upgrade endpoint
-async fn websocket_upgrade(_req: Request) -> Result<Response> {
-    // This would typically be handled by the framework
-    // The actual WebSocket handler is registered separately
-    Ok(Response::text("WebSocket endpoint".to_string()))
-}
-```
-
-## WebSocket with State Management
-
-Manage WebSocket connections with shared state:
-
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-use toxi_realtime::websocket::{WebSocket, Message};
+```rust
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use toxi::realtime::{Message, WebSocketConnection, WebSocketManager};
 
-#[derive(Clone)]
-struct ChatState {
-    users: Arc<tokio::sync::Mutex<std::collections::HashMap<String, WebSocket>>>,
-    broadcast_tx: broadcast::Sender<String>,
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let manager = WebSocketManager::new();
+
+let (conn, _sub) = WebSocketConnection::new(Some("u1".into()));
+let conn = Arc::new(conn);
+manager.add_connection(conn.clone()).await;
+
+conn.send(Message::text("direct to this one"))?;
+# Ok(())
+# }
+```
+
+| Method | What it does |
+|---|---|
+| `connect(Option<String>)` | Make a connection and register it |
+| `add_connection(Arc<WebSocketConnection>)` | Register one you made |
+| `remove_connection(&str)` | Unregister by id and leave every room |
+| `connection_count()` | How many are registered |
+| `broadcast(Message)` | Send to every connection |
+| `send_to_user(&str, Message)` | Send to every connection with that `user_id` |
+| `room_manager()` | The `Arc<RoomManager>` |
+
+Call `remove_connection` when the socket task ends, every time. A
+connection left registered keeps being counted and keeps being sent to.
+
+`WebSocketManager` is not `Clone`. Put it in an `Arc` in your router state.
+
+### When sending fails
+
+Sending never waits for the client. `send` returns once the message is in
+the connection's buffer. It fails only when nobody is reading: once every
+`Subscription` for that connection has been dropped, `send` returns
+`WebSocketError::SendError`. That is how you notice a connection whose
+socket task has exited.
+
+```rust
+use toxi::realtime::{Message, WebSocketError, WebSocketManager};
+
+# #[tokio::main]
+# async fn main() {
+let manager = WebSocketManager::new();
+let (_live, _live_sub) = manager.connect(None).await;
+let (_gone, gone_sub) = manager.connect(None).await;
+drop(gone_sub); // its socket task ended without removing it
+
+let err = manager.broadcast(Message::text("hi")).await.unwrap_err();
+assert!(matches!(err, WebSocketError::PartialSend { failed: 1 }));
+# }
+```
+
+`broadcast` tries every connection, then reports how many failed.
+`send_to_user` returns the first `SendError` it hits.
+
+## Rooms
+
+`RoomManager` maps a room name to a set of connection ids. Get it from the
+manager, so `remove_connection` can clean up after you:
+
+```rust
+use toxi::realtime::{Message, Received, WebSocketError, WebSocketManager};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let manager = WebSocketManager::new();
+let rooms = manager.room_manager();
+
+let (alice, mut alice_sub) = manager.connect(Some("alice".into())).await;
+let (bob, _bob_sub) = manager.connect(Some("bob".into())).await;
+
+rooms.join_room("lobby", alice.id.clone()).await?;
+rooms.join_room("lobby", bob.id.clone()).await?;
+assert_eq!(rooms.room_member_count("lobby").await, 2);
+
+rooms.broadcast_to_room("lobby", Message::text("hello room"), &manager).await?;
+assert!(matches!(alice_sub.recv().await?, Received::Message(_)));
+
+rooms.leave_room("lobby", &alice.id).await?;
+assert_eq!(rooms.get_room_members("lobby").await?, vec![bob.id.clone()]);
+
+// the last one out removes the room
+manager.remove_connection(&bob.id).await;
+assert!(rooms.list_rooms().await.is_empty());
+assert!(matches!(
+    rooms.broadcast_to_room("lobby", Message::text("anyone?"), &manager).await,
+    Err(WebSocketError::RoomNotFound)
+));
+# Ok(())
+# }
+```
+
+`join_room` creates the room if it does not exist, and a room goes away
+when its last member leaves. `broadcast_to_room` takes the manager as its
+last argument, because the room only holds ids. It is best effort: unlike
+`broadcast`, it does not report connections it could not reach.
+
+## Messages
+
+`toxi::realtime::Message` is what the registry carries: `Text`, `Json`,
+`Binary`, `Ping`, `Pong` or `Close`. It is not the socket frame type
+`toxi::ws::Message`; `to_ws_message` and `from_ws_message` convert between
+them.
+
+```rust
+use serde_json::json;
+use toxi::realtime::Message;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let text = Message::text("hello");
+let data = Message::json(json!({ "content": "hello", "room": "lobby" }));
+
+assert_eq!(text.as_text(), Some("hello"));
+assert_eq!(data.as_text(), Some("hello")); // the "content" field
+
+let frame: toxi::ws::Message = data.to_ws_message()?;
+assert!(frame.is_text());
+
+let back = Message::from_ws_message(frame)?;
+assert!(matches!(back, Message::Json { .. }));
+# Ok(())
+# }
+```
+
+`Json` goes out as a text frame. Coming the other way, any text frame that
+parses as JSON becomes `Message::Json`, even one the client meant as plain
+text (`"42"` arrives as JSON), so read incoming text with `as_text` rather
+than by matching on the variant. `as_text` gives back a `Text`, a JSON
+string, or a JSON object's `content` field.
+
+Payloads are reference counted, so broadcasting one message to many
+connections does not copy it per connection.
+
+## Slow clients
+
+Each connection buffers `DEFAULT_CHANNEL_CAPACITY` (100) messages. A
+client that falls further behind loses the oldest ones. The sender is
+never blocked; instead the next `recv` on the subscription returns
+`Received::Lagged { count }`, once per gap, and delivery carries on with
+the oldest message still held:
+
+```rust
+use toxi::realtime::{Message, Received, WebSocketConnection};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let (conn, mut sub) = WebSocketConnection::with_capacity(None, 4);
+
+// twenty messages into four slots, nobody reading
+for i in 0..20 {
+    conn.send(Message::text(format!("m{i}")))?;
 }
 
-async fn chat_websocket_handler(ws: WebSocket, state: ChatState) -> Result<()> {
-    // Generate a unique user ID
-    let user_id = uuid::Uuid::new_v4().to_string();
-    
-    // Add user to chat room
-    {
-        let mut users = state.users.lock().await;
-        users.insert(user_id.clone(), ws.clone());
-    }
-    
-    // Send welcome message
-    ws.send(Message::Text(format!("Welcome to chat, {}!", user_id))).await?;
-    
-    // Listen for messages
-    ws.on_message(move |msg| {
-        let state = state.clone();
-        let user_id = user_id.clone();
-        
-        async move {
-            match msg {
-                Message::Text(text) => {
-                    // Broadcast message to all users
-                    let message = format!("[{}] {}", user_id, text);
-                    
-                    if state.broadcast_tx.send(message.clone()).is_err() {
-                        // Channel is closed, return error
-                        return Err("Broadcast channel closed".to_string());
-                    }
-                    
-                    Ok(Message::Text("Message sent".to_string()))
-                }
-                Message::Binary(_) => {
-                    Ok(Message::Text("Binary messages not supported".to_string()))
-                }
-                _ => Ok(msg), // Return other messages as-is
-            }
-        }
-    }).await?;
-    
-    // Listen for broadcasts
-    let mut rx = state.broadcast_tx.subscribe();
-    let ws_clone = ws.clone();
-    
+match sub.recv().await? {
+    Received::Lagged { count } => assert_eq!(count, 16),
+    Received::Message(m) => panic!("expected a gap, got {m:?}"),
+}
+match sub.recv().await? {
+    Received::Message(m) => assert_eq!(m.as_text(), Some("m16")),
+    other => panic!("{other:?}"),
+}
+assert_eq!(sub.missed(), 16);
+# Ok(())
+# }
+```
+
+A client that missed updates usually cannot rebuild its state from the next
+one, so the usual answer to `Lagged` is to send a fresh snapshot. If only
+the latest message matters (a live position, a price), use
+`sub.next_message()`, which skips gaps for you and still counts them in
+`missed()`.
+
+Size the buffer for your largest burst, not your average rate:
+
+```rust
+use toxi::realtime::{WebSocketConnection, WebSocketManager, DEFAULT_CHANNEL_CAPACITY};
+
+# #[tokio::main]
+# async fn main() {
+assert_eq!(DEFAULT_CHANNEL_CAPACITY, 100);
+
+// every connection this manager opens
+let manager = WebSocketManager::with_capacity(1024);
+assert_eq!(manager.capacity(), 1024);
+
+// or just one
+let (_conn, _sub) = WebSocketConnection::with_capacity(Some("u1".into()), 1024);
+# }
+```
+
+A capacity of zero is treated as one. `recv` returns
+`WebSocketError::Closed` once every sender for the connection is gone,
+which is the signal to end the socket task.
+
+`sub.into_inner()` gives you the underlying
+`tokio::sync::broadcast::Receiver<Message>` if you want it; a raw receiver
+reports gaps as `RecvError::Lagged` instead.
+
+## Server-sent events
+
+SSE streams one way, server to browser, down a long-lived HTTP response.
+The browser's `EventSource` reads it and reconnects on its own.
+
+`SseEvent` produces the wire format:
+
+```rust
+use serde_json::json;
+use toxi::realtime::SseEvent;
+
+# fn main() -> Result<(), serde_json::Error> {
+let tick = SseEvent::new("hello").id("1").event("tick").retry(3000);
+assert_eq!(
+    tick.to_sse_string(),
+    "id: 1\nevent: tick\nretry: 3000\ndata: hello\n\n"
+);
+
+// one data: line per line of data
+assert_eq!(SseEvent::new("a\nb").to_sse_string(), "data: a\ndata: b\n\n");
+
+let payload = SseEvent::json(&json!({ "n": 1 }))?;
+assert_eq!(payload.to_sse_string(), "data: {\"n\":1}\n\n");
+# Ok(())
+# }
+```
+
+`event` names the event type the browser listens for with
+`addEventListener` (without one it is `message`), `id` is what the browser
+sends back as `Last-Event-ID` when it reconnects, and `retry` tells it how
+many milliseconds to wait before reconnecting.
+
+`SseEvent` only formats. To send events, give `Response::event_stream` a
+body. It sets `Content-Type: text/event-stream`, `Cache-Control: no-cache`
+and `X-Accel-Buffering: no` (which stops nginx from buffering the stream).
+
+### From a task: `Body::channel`
+
+`Body::channel()` returns a `BodySender` and a `Body`. Spawn a task that
+writes events into the sender and return the body:
+
+```rust,no_run
+use std::time::Duration;
+use toxi::prelude::*;
+use toxi::realtime::SseEvent;
+
+async fn ticks() -> Response {
+    let (tx, body) = Body::channel();
+
     tokio::spawn(async move {
-        while let Ok(message) = rx.recv().await {
-            if let Err(e) = ws_clone.send(Message::Text(message)).await {
-                eprintln!("Failed to send broadcast: {}", e);
-                break;
+        for n in 0u32.. {
+            let event = SseEvent::new(format!("tick {n}")).event("tick").id(n.to_string());
+            if tx.send(event.to_sse_string()).await.is_err() {
+                break; // the client went away
             }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    
-    // Handle connection close
-    ws.on_close({
-        let state = state.clone();
-        let user_id = user_id.clone();
-        
-        move |_| {
-            let state = state.clone();
-            let user_id = user_id.clone();
-            
-            async move {
-                let mut users = state.users.lock().await;
-                users.remove(&user_id);
-                println!("User {} left chat", user_id);
-            }
-        }
-    }).await?;
-    
-    Ok(())
+
+    Response::event_stream(body)
 }
+# fn main() {}
 ```
 
-## Server-Sent Events (SSE)
+The channel is bounded, so a client that stops reading makes `send` wait
+rather than piling events up in memory. `send` fails once the client has
+disconnected, and that is the only way the task finds out. A task that
+waits a long time between events (like the pub/sub feed in the whole
+program) should also write a comment line such as `": ping\n\n"` now and
+then, so it notices a departed client and so proxies do not close an idle
+connection. `SseConfig::default()` holds a `keep_alive` of 30 seconds and
+a `retry` of 3000 ms for you to use; nothing applies them for you.
 
-Server-Sent Events provide unidirectional server-to-client communication:
+### From a stream: `Body::from_stream`
 
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
+If the events already come as a `Stream` of `Result`s, `Body::from_stream`
+wraps it. An `Err` item ends the body as a failure.
+
+```rust
 use toxi::prelude::*;
-use toxi_realtime::sse::EventStream;
+use toxi::realtime::SseEvent;
 
-async fn sse_handler(_req: Request) -> Result<Response> {
-    let mut stream = EventStream::new();
-    
-    // Send initial connection event
-    stream.send("Connected", Some("connection"), None).await?;
-    
-    // Send periodic updates
-    let stream_clone = stream.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(5));
-        
-        loop {
-            interval.tick().await;
-            
-            let timestamp = chrono::Utc::now().to_rfc3339();
-            let data = format!("{{\"timestamp\": \"{}\", \"message\": \"Periodic update\"}}", timestamp);
-            
-            if let Err(e) = stream_clone.send(&data, Some("periodic"), None).await {
-                eprintln!("Failed to send SSE: {}", e);
-                break;
-            }
-        }
+fn countdown() -> Response {
+    let events = (1..=3).rev().map(|n| {
+        Ok::<_, std::io::Error>(SseEvent::new(n.to_string()).event("count").to_sse_string())
     });
-    
-    // Send live metrics
-    let stream_clone = stream.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(10));
-        
-        loop {
-            interval.tick().await;
-            
-            // Simulate some metrics
-            let metrics = json!({
-                "users_active": 42,
-                "messages_sent": 1234,
-                "server_uptime": "24h"
-            });
-            
-            if let Err(e) = stream_clone.send(&metrics.to_string(), Some("metrics"), None).await {
-                eprintln!("Failed to send metrics SSE: {}", e);
-                break;
-            }
-        }
-    });
-    
-    Ok(stream.response())
+    Response::event_stream(Body::from_stream(futures::stream::iter(events)))
 }
 
-// SSE endpoint with authentication
-async fn authenticated_sse_handler(
-    _req: Request,
-    _user: AuthenticatedUser  // Assume this comes from auth middleware
-) -> Result<Response> {
-    let mut stream = EventStream::new();
-    
-    // Send user-specific data
-    stream.send(
-        &format!("{{\"user_id\": \"{}\", \"message\": \"Welcome to personalized feed\"}}", _user.id),
-        Some("welcome"),
-        None
-    ).await?;
-    
-    Ok(stream.response())
-}
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let res = countdown();
+assert_eq!(res.headers()["content-type"], "text/event-stream");
 
-#[derive(Clone)]
-struct AuthenticatedUser {
-    id: String,
-    role: String,
-}
+let bytes = res.0.into_body().collect().await?.to_bytes();
+assert_eq!(
+    bytes,
+    "event: count\ndata: 3\n\nevent: count\ndata: 2\n\nevent: count\ndata: 1\n\n"
+);
+# Ok(())
+# }
 ```
 
-## Pub/Sub Messaging
+## Pub/sub
 
-Implement publish-subscribe messaging for event distribution:
+`PubSub` is an in-process bus of named channels. Any part of the app can
+publish; socket tasks and SSE tasks subscribe. Channels are created on
+first use by `subscribe`, `publish` or `channel`.
 
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-use std::sync::Arc;
-use tokio::sync::broadcast;
+```rust
+use serde_json::json;
+use toxi::realtime::{Event, PubSub};
 
-#[derive(Clone)]
-pub struct PubSub {
-    channels: Arc<tokio::sync::RwLock<std::collections::HashMap<String, broadcast::Sender<Event>>>>,
-}
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let bus = PubSub::new().with_capacity(256);
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct Event {
-    pub topic: String,
-    pub data: serde_json::Value,
-    pub timestamp: String,
-    pub sender: Option<String>,
-}
+let mut sub = bus.subscribe("orders").await;
 
-impl PubSub {
-    pub fn new() -> Self {
-        Self {
-            channels: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        }
-    }
-    
-    pub async fn subscribe(&self, topic: &str) -> broadcast::Receiver<Event> {
-        let mut channels = self.channels.write().await;
-        
-        if !channels.contains_key(topic) {
-            let (tx, _) = broadcast::channel(100); // Buffer 100 messages
-            channels.insert(topic.to_string(), tx);
-        }
-        
-        let tx = channels.get(topic).unwrap();
-        tx.subscribe()
-    }
-    
-    pub async fn publish(&self, event: Event) -> Result<()> {
-        let channels = self.channels.read().await;
-        
-        if let Some(tx) = channels.get(&event.topic) {
-            if tx.send(event).is_err() {
-                // Receiver dropped, channel is empty
-            }
-        }
-        
-        Ok(())
-    }
-    
-    pub async fn create_topic(&self, topic: &str) -> Result<()> {
-        let mut channels = self.channels.write().await;
-        
-        if !channels.contains_key(topic) {
-            let (tx, _) = broadcast::channel(100);
-            channels.insert(topic.to_string(), tx);
-        }
-        
-        Ok(())
-    }
-}
+let reached = bus.publish("orders", Event::message("orders", json!({ "id": 7 }))).await?;
+assert_eq!(reached, 1);
 
-// Example usage in a handler
-async fn pubsub_example(
-    Json(payload): Json<serde_json::Value>,
-    State(pubsub): State<Arc<PubSub>>
-) -> Result<Response> {
-    let event = Event {
-        topic: "user_activity".to_string(),
-        data: payload,
-        timestamp: chrono::Utc::now().to_rfc3339(),
-        sender: Some("api".to_string()),
-    };
-    
-    pubsub.publish(event).await?;
-    
-    Ok(json_response!({ "status": "published" }))
-}
+let event = sub.recv().await?;
+assert_eq!(event.channel, "orders");
+assert_eq!(event.data["id"], 7);
 
-// Subscribe to events in a WebSocket
-async fn event_stream_websocket_handler(
-    ws: WebSocket,
-    State(pubsub): State<Arc<PubSub>>
-) -> Result<()> {
-    let mut receiver = pubsub.subscribe("notifications").await;
-    
-    // Forward events to WebSocket
-    let ws_clone = ws.clone();
-    tokio::spawn(async move {
-        while let Ok(event) = receiver.recv().await {
-            if let Err(e) = ws_clone.send(Message::Text(serde_json::to_string(&event).unwrap())).await {
-                eprintln!("Failed to send event to WebSocket: {}", e);
-                break;
-            }
-        }
-    });
-    
-    Ok(())
-}
+// nobody on this channel: not an error, the event is just gone
+assert_eq!(bus.publish_message("audit", json!({})).await?, 0);
+
+assert_eq!(bus.subscriber_count("orders").await, Some(1));
+assert_eq!(bus.subscriber_count("nowhere").await, None);
+# Ok(())
+# }
 ```
 
-## Real-time Notifications
+Subscribe before you publish. An event sent to a channel with no
+subscribers is not kept for one that arrives later; `publish` returns
+`Ok(0)`. Check the count if a channel with no listeners matters to you.
 
-Build a notification system with real-time delivery:
+An `Event` carries an `id` (a fresh UUID), an `event_type`, the `channel`
+name, a JSON `data` payload and a `timestamp` in Unix seconds.
+`Event::message`, `Event::notification` and `Event::update` are
+shorthands; `Event::new` takes the type, the channel and the data:
 
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::broadcast;
+```rust
+use serde_json::json;
+use toxi::realtime::{Event, EventType};
 
-#[derive(Clone)]
-pub struct NotificationService {
-    subscribers: Arc<tokio::sync::RwLock<HashMap<String, broadcast::Sender<Notification>>>>,
-    pubsub: Arc<PubSub>,
-}
+# fn main() -> Result<(), serde_json::Error> {
+let event = Event::new(EventType::Custom("deploy".into()), "ops", json!({ "version": "1.4.2" }));
+assert_eq!(event.channel, "ops");
+assert!(!event.id.is_empty());
 
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct Notification {
-    pub id: String,
-    pub user_id: String,
-    pub title: String,
-    pub body: String,
-    pub category: String,
-    pub timestamp: String,
-    pub read: bool,
-}
-
-impl NotificationService {
-    pub fn new(pubsub: Arc<PubSub>) -> Self {
-        Self {
-            subscribers: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
-            pubsub,
-        }
-    }
-    
-    pub async fn subscribe_user(&self, user_id: &str) -> broadcast::Receiver<Notification> {
-        let mut subscribers = self.subscribers.write().await;
-        
-        if !subscribers.contains_key(user_id) {
-            let (tx, _) = broadcast::channel(50);
-            subscribers.insert(user_id.to_string(), tx);
-        }
-        
-        let tx = subscribers.get(user_id).unwrap();
-        tx.subscribe()
-    }
-    
-    pub async fn send_notification(&self, notification: Notification) -> Result<()> {
-        // Publish to user-specific channel
-        let user_event = Event {
-            topic: format!("notifications:{}", notification.user_id),
-            data: serde_json::to_value(&notification)?,
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            sender: Some("notification_service".to_string()),
-        };
-        
-        self.pubsub.publish(user_event).await?;
-        
-        // Also send to user's subscription if online
-        if let Some(tx) = self.subscribers.read().await.get(&notification.user_id) {
-            let _ = tx.send(notification.clone());
-        }
-        
-        Ok(())
-    }
-    
-    pub async fn get_user_notifications(&self, user_id: &str) -> Result<Vec<Notification>> {
-        // In a real app, this would fetch from database
-        Ok(vec![])
-    }
-    
-    pub async fn mark_as_read(&self, user_id: &str, notification_id: &str) -> Result<()> {
-        // In a real app, this would update database
-        Ok(())
-    }
-}
-
-// Notification WebSocket handler
-async fn notification_websocket_handler(
-    ws: WebSocket,
-    State(notification_service): State<Arc<NotificationService>>,
-    user: AuthenticatedUser
-) -> Result<()> {
-    let mut receiver = notification_service.subscribe_user(&user.id).await;
-    
-    // Send existing unread notifications
-    let existing_notifications = notification_service.get_user_notifications(&user.id).await?;
-    for notification in existing_notifications {
-        ws.send(Message::Text(serde_json::to_string(&notification)?)).await?;
-    }
-    
-    // Listen for new notifications
-    let ws_clone = ws.clone();
-    tokio::spawn(async move {
-        while let Ok(notification) = receiver.recv().await {
-            if let Err(e) = ws_clone.send(Message::Text(serde_json::to_string(&notification).unwrap())).await {
-                eprintln!("Failed to send notification: {}", e);
-                break;
-            }
-        }
-    });
-    
-    Ok(())
-}
+let wire = event.to_json()?;
+assert!(wire.contains("\"channel\":\"ops\""));
+# Ok(())
+# }
 ```
 
-## Real-time Analytics
+`publish_message(channel, data)` is `publish` with an `Event::message` on
+that channel. Note that `publish` does not check that the event's own
+`channel` field matches the channel you publish it to.
 
-Track real-time metrics and analytics:
+A subscriber that falls behind its channel's buffer (100 events unless
+`with_capacity` said otherwise, set when the channel is created) gets
+`Err(RealtimeError::Lagged(n))` from `recv`. Unlike the WebSocket
+`Subscription`, the gap comes back as an error, but it is recoverable: the
+next `recv` returns the oldest event still held. `RealtimeError::Disconnected`
+means the channel is gone.
 
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-use std::sync::Arc;
-use tokio::sync::mpsc;
+```rust
+use toxi::realtime::{RealtimeError, Subscriber};
 
-#[derive(Clone)]
-pub struct AnalyticsService {
-    event_sender: mpsc::UnboundedSender<AnalyticsEvent>,
-    metrics: Arc<tokio::sync::RwLock<Metrics>>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub struct AnalyticsEvent {
-    pub event_type: String,
-    pub user_id: Option<String>,
-    pub properties: std::collections::HashMap<String, serde_json::Value>,
-    pub timestamp: String,
-    pub session_id: Option<String>,
-}
-
-#[derive(Default, Clone)]
-pub struct Metrics {
-    pub page_views: u64,
-    pub unique_visitors: std::collections::HashSet<String>,
-    pub active_users: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>,
-    pub event_counts: std::collections::HashMap<String, u64>,
-}
-
-impl AnalyticsService {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<AnalyticsEvent>) {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        
-        let service = Self {
-            event_sender: sender,
-            metrics: Arc::new(tokio::sync::RwLock::new(Metrics::default())),
-        };
-        
-        (service, receiver)
-    }
-    
-    pub fn track_event(&self, event: AnalyticsEvent) -> Result<()> {
-        self.event_sender.send(event)
-            .map_err(|e| Error::InternalServerError(format!("Failed to track event: {}", e)))?;
-        Ok(())
-    }
-    
-    pub async fn get_metrics(&self) -> Metrics {
-        self.metrics.read().await.clone()
-    }
-    
-    pub async fn start_processing(&self) {
-        let metrics = self.metrics.clone();
-        
-        // Spawn a task to process events
-        let mut event_receiver = {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            // We'd need to clone the original sender to return the receiver
-            // This is a simplified example
-            receiver
-        };
-        
-        tokio::spawn(async move {
-            while let Ok(event) = event_receiver.recv().await {
-                let mut metrics = metrics.write().await;
-                
-                // Update metrics based on event
-                match event.event_type.as_str() {
-                    "page_view" => metrics.page_views += 1,
-                    "user_login" => {
-                        if let Some(user_id) = event.user_id {
-                            metrics.unique_visitors.insert(user_id);
-                        }
-                    }
-                    _ => {
-                        *metrics.event_counts.entry(event.event_type).or_insert(0) += 1;
-                    }
-                }
-                
-                // Track active users (within last 5 minutes)
-                if let Some(user_id) = event.user_id {
-                    metrics.active_users.insert(
-                        user_id,
-                        chrono::Utc::now()
-                    );
-                }
-                
-                // Clean up old active users periodically
-                let now = chrono::Utc::now();
-                metrics.active_users.retain(|_, timestamp| {
-                    (now - *timestamp).num_minutes() < 5
-                });
-            }
-        });
+async fn drain(mut sub: Subscriber) {
+    loop {
+        match sub.recv().await {
+            Ok(event) => println!("{}", event.data),
+            Err(RealtimeError::Lagged(n)) => eprintln!("skipped {n}"),
+            Err(_) => break,
+        }
     }
 }
-
-// Analytics tracking endpoint
-async fn track_analytics(
-    Json(event): Json<AnalyticsEvent>,
-    State(analytics): State<Arc<AnalyticsService>>
-) -> Result<Response> {
-    analytics.track_event(event)?;
-    
-    Ok(json_response!({ "status": "tracked" }))
-}
-
-// Real-time metrics endpoint
-async fn real_time_metrics(State(analytics): State<Arc<AnalyticsService>>) -> Result<Response> {
-    let metrics = analytics.get_metrics().await;
-    
-    Ok(json_response!({
-        "page_views": metrics.page_views,
-        "unique_visitors": metrics.unique_visitors.len(),
-        "active_users": metrics.active_users.len(),
-        "event_counts": metrics.event_counts,
-        "timestamp": chrono::Utc::now().to_rfc3339()
-    }))
-}
+# fn main() { let _ = drain; }
 ```
 
-## Performance Optimization
+`remove_channel` forgets a channel. Its subscribers see `Disconnected` once
+nothing else holds the channel.
 
-Optimize real-time features for performance:
+## Gotchas
 
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-
-pub struct RealTimeConfig {
-    pub websocket_max_connections: usize,
-    pub sse_buffer_size: usize,
-    pub broadcast_channel_capacity: usize,
-    pub heartbeat_interval: std::time::Duration,
-    pub connection_timeout: std::time::Duration,
-}
-
-impl RealTimeConfig {
-    pub fn default_production() -> Self {
-        Self {
-            websocket_max_connections: 10_000,
-            sse_buffer_size: 100,
-            broadcast_channel_capacity: 1000,
-            heartbeat_interval: std::time::Duration::from_secs(30),
-            connection_timeout: std::time::Duration::from_secs(60),
-        }
-    }
-    
-    pub fn default_development() -> Self {
-        Self {
-            websocket_max_connections: 100,
-            sse_buffer_size: 10,
-            broadcast_channel_capacity: 100,
-            heartbeat_interval: std::time::Duration::from_secs(60),
-            connection_timeout: std::time::Duration::from_secs(300),
-        }
-    }
-}
-
-// Connection pool for WebSockets
-pub struct WebSocketPool {
-    connections: std::collections::HashMap<String, WebSocket>,
-    config: RealTimeConfig,
-}
-
-impl WebSocketPool {
-    pub fn new(config: RealTimeConfig) -> Self {
-        Self {
-            connections: std::collections::HashMap::new(),
-            config,
-        }
-    }
-    
-    pub fn add_connection(&mut self, id: String, ws: WebSocket) -> Result<()> {
-        if self.connections.len() >= self.config.websocket_max_connections {
-            return Err(Error::InternalServerError("Maximum connections reached".to_string()));
-        }
-        
-        self.connections.insert(id, ws);
-        Ok(())
-    }
-    
-    pub fn remove_connection(&mut self, id: &str) -> Option<WebSocket> {
-        self.connections.remove(id)
-    }
-    
-    pub fn broadcast_to_all(&self, message: Message) -> Result<()> {
-        for (_, ws) in &self.connections {
-            // Note: This is simplified; in practice, you'd handle errors per connection
-            let _ = ws.send(message.clone());
-        }
-        Ok(())
-    }
-}
-```
-
-## Security Considerations
-
-Secure real-time features properly:
-
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-
-// Secure WebSocket middleware
-async fn secure_websocket_middleware(
-    req: Request,
-    next: Next,
-    State(rate_limiter): State<Arc<RateLimiter>>
-) -> Result<Response> {
-    // Rate limiting for WebSocket connections
-    let client_ip = req.headers()
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown");
-    
-    if !rate_limiter.is_allowed(client_ip, "websocket").await {
-        return Err(Error::TooManyRequests);
-    }
-    
-    // Validate origin for WebSocket upgrades
-    if let Some(origin) = req.headers().get("origin") {
-        if !is_valid_origin(origin)? {
-            return Err(Error::Forbidden("Invalid origin".to_string()));
-        }
-    }
-    
-    next.run(req).await
-}
-
-fn is_valid_origin(origin: &http::HeaderValue) -> Result<bool> {
-    let origin_str = origin.to_str().map_err(|_| Error::BadRequest("Invalid origin header".to_string()))?;
-    
-    // In a real app, validate against allowed origins
-    let allowed_origins = ["http://localhost:3000", "https://yourdomain.com"];
-    Ok(allowed_origins.iter().any(|&allowed| origin_str.starts_with(allowed)))
-}
-
-// Rate limiter for real-time features
-#[derive(Clone)]
-pub struct RateLimiter {
-    limits: Arc<tokio::sync::Mutex<std::collections::HashMap<String, ClientLimits>>>,
-    max_messages_per_minute: u32,
-}
-
-#[derive(Default)]
-struct ClientLimits {
-    message_count: u32,
-    last_reset: std::time::Instant,
-}
-
-impl RateLimiter {
-    pub fn new(max_messages_per_minute: u32) -> Self {
-        Self {
-            limits: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
-            max_messages_per_minute,
-        }
-    }
-    
-    pub async fn is_allowed(&self, client_id: &str, _feature: &str) -> bool {
-        let mut limits = self.limits.lock().await;
-        let now = std::time::Instant::now();
-        
-        let client_limit = limits.entry(client_id.to_string()).or_default();
-        
-        // Reset counter if more than a minute has passed
-        if now.duration_since(client_limit.last_reset).as_secs() >= 60 {
-            client_limit.message_count = 0;
-            client_limit.last_reset = now;
-        }
-        
-        if client_limit.message_count >= self.max_messages_per_minute {
-            return false;
-        }
-        
-        client_limit.message_count += 1;
-        true
-    }
-}
-
-// Message validation
-pub struct MessageValidator;
-
-impl MessageValidator {
-    pub fn validate_websocket_message(&self, msg: &Message) -> Result<()> {
-        match msg {
-            Message::Text(text) => {
-                // Check message size
-                if text.len() > 64 * 1024 { // 64KB limit
-                    return Err(Error::PayloadTooLarge);
-                }
-                
-                // Check for malicious content
-                if contains_malicious_content(text) {
-                    return Err(Error::BadRequest("Malicious content detected".to_string()));
-                }
-                
-                Ok(())
-            }
-            Message::Binary(data) => {
-                // Check binary size
-                if data.len() > 1024 * 1024 { // 1MB limit
-                    return Err(Error::PayloadTooLarge);
-                }
-                
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-fn contains_malicious_content(text: &str) -> bool {
-    // Simple check for potential malicious patterns
-    let dangerous_patterns = ["<script", "javascript:", "vbscript:", "onload=", "onerror="];
-    dangerous_patterns.iter().any(|pattern| text.to_lowercase().contains(pattern))
-}
-```
-
-## Integration with Frontend
-
-Provide frontend integration examples:
-
-```rust,ignore
-// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
-use toxi::prelude::*;
-
-// Endpoint to get WebSocket connection details
-async fn websocket_config(_user: AuthenticatedUser) -> Result<Response> {
-    Ok(json_response!({
-        "websocket_url": "ws://localhost:3000/ws",
-        "heartbeat_interval": 30000,
-        "reconnect_attempts": 5,
-        "reconnect_delay": 1000
-    }))
-}
-
-// Frontend JavaScript example (as documentation):
-/*
-// Connect to WebSocket
-const wsUrl = 'ws://localhost:3000/ws';
-const socket = new WebSocket(wsUrl);
-
-socket.onopen = function(event) {
-    console.log('Connected to WebSocket');
-    // Send initial authentication
-    socket.send(JSON.stringify({
-        type: 'auth',
-        token: localStorage.getItem('authToken')
-    }));
-};
-
-socket.onmessage = function(event) {
-    const data = JSON.parse(event.data);
-    console.log('Received:', data);
-    
-    // Handle different message types
-    switch(data.type) {
-        case 'notification':
-            showNotification(data.payload);
-            break;
-        case 'chat':
-            displayChatMessage(data.payload);
-            break;
-        case 'analytics':
-            updateAnalytics(data.payload);
-            break;
-    }
-};
-
-socket.onclose = function(event) {
-    console.log('WebSocket closed:', event.code, event.reason);
-    // Attempt to reconnect
-    setTimeout(() => {
-        // Reconnection logic here
-    }, 1000);
-};
-*/
-
-// SSE connection helper
-async fn sse_connection_helper(_user: AuthenticatedUser) -> Result<Response> {
-    Ok(json_response!({
-        "sse_url": "/api/events",
-        "retry_interval": 3000,
-        "supported_events": ["notifications", "chat", "analytics"]
-    }))
-}
-```
-
-## Summary
-
-Real-time features in Toxi provide:
-
-- **WebSocket Support**: Full-duplex communication for interactive applications
-- **Server-Sent Events**: Unidirectional server-to-client updates
-- **Pub/Sub Messaging**: Event distribution system
-- **Live Notifications**: Real-time alert delivery
-- **Real-time Analytics**: Live metrics and tracking
-- **Performance Optimization**: Connection pooling and rate limiting
-- **Security**: Authentication, validation, and rate limiting
-- **Frontend Integration**: Easy client-side implementation
-
-These features enable building highly interactive and responsive web applications with real-time updates and bidirectional communication capabilities.
+- Everything here lives in one process. Two instances behind a load
+  balancer do not see each other's connections or events, and nothing is
+  persisted. Put Redis or NATS between instances if you run more than one.
+- Call `remove_connection` when a socket task ends, or the connection stays
+  registered and `broadcast` starts returning `PartialSend`.
+- `send_to_user` stops at the first of that user's connections that has no
+  subscription left, so remove dead connections promptly.
+- Authenticate before `on_upgrade_socket`; afterwards you can only close
+  the socket.
+- After the first `recv`, socket sends are batched until the next `recv`.
+  Call `flush()` after a push that is not a reply.
+- `PubSub` does not queue for late subscribers: `publish` to an empty
+  channel returns `Ok(0)` and the event is dropped.
+- Lag is `Received::Lagged` on a WebSocket `Subscription` but
+  `Err(RealtimeError::Lagged)` on a `PubSub` subscriber.
+- Text frames that parse as JSON arrive as `Message::Json`; read them with
+  `as_text`.
+- An SSE task finds out the client left only when a `send` fails. Send
+  keep-alive comments if events can be far apart.
