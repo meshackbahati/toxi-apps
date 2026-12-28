@@ -17,233 +17,125 @@ Performance optimization includes:
 
 Optimize how your application handles incoming requests:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use std::sync::Arc;
+use toxi::HeaderValue;
 
-// Efficient request handler with minimal allocations
-async fn optimized_handler(req: Request) -> Result<Response> {
-    // Pre-allocate response data structures
+// Build the body in one pre-sized buffer
+async fn optimized_handler(_req: Request) -> Result<Response> {
     let mut response_data = String::with_capacity(1024);
-    
-    // Use efficient string operations
+
     response_data.push_str("{\"message\":\"Hello, World!\",\"timestamp\":\"");
     response_data.push_str(&chrono::Utc::now().to_rfc3339());
     response_data.push_str("\"}");
-    
-    Ok(Response::json(serde_json::Value::String(response_data)))
+
+    // already JSON text, so send it as is
+    let mut response = Response::text(response_data);
+    response.headers_mut().insert("content-type", HeaderValue::from_static("application/json"));
+    Ok(response)
 }
 
 // Lazy evaluation for expensive operations
 async fn lazy_evaluation_handler(req: Request) -> Result<Response> {
-    // Only perform expensive operation if needed
+    // only do the expensive part when asked
     let include_details = req.uri().query()
         .map(|q| q.contains("details=true"))
         .unwrap_or(false);
-    
+
     let mut response = json!({
         "simple": "data"
     });
-    
+
     if include_details {
-        // Only execute expensive operation when necessary
         let expensive_data = expensive_computation().await;
         response["expensive_data"] = expensive_data;
     }
-    
+
     Ok(Response::json(response))
 }
 
 async fn expensive_computation() -> serde_json::Value {
-    // Simulate expensive computation
+    // stand-in for real work
     tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
     json!({ "computed": true, "value": 42 })
 }
 
-// Request preprocessing middleware
-async fn preprocessing_middleware(req: Request, next: Next) -> Result<Response> {
-    // Parse and validate request early
-    if req.method() == http::Method::POST || req.method() == http::Method::PUT {
-        // Check content length before processing
-        if let Some(content_length) = req.headers().get("content-length") {
-            if let Ok(length_str) = content_length.to_str() {
-                if let Ok(length) = length_str.parse::<usize>() {
-                    const MAX_SIZE: usize = 10 * 1024 * 1024; // 10MB
-                    
-                    if length > MAX_SIZE {
-                        return Err(Error::PayloadTooLarge);
-                    }
-                }
-            }
-        }
-    }
-    
-    next.run(req).await
-}
+let mut router = Router::new();
+router.get("/hello", optimized_handler);
+router.get("/report", lazy_evaluation_handler);
+
+// Reject oversized bodies before any handler runs: extractors answer 413 above this
+let server = Server::new(router).with_body_limit(10 * 1024 * 1024);
+# let _ = server;
 ```
 
 ## Database Query Optimization
 
 Optimize database interactions:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use serde::{Deserialize, Serialize};
+use toxi::db::PoolOptions;
 
-// Optimized model with proper indexing hints
-#[derive(Model, Serialize, Deserialize)]
+// Model; put indexes on email, name and created_at in a migration
+#[derive(Model, FromRow, Serialize, Deserialize)]
 #[model(table = "optimized_users")]
 pub struct OptimizedUser {
-    #[model(primary_key)]
-    pub id: i32,
-    #[model(unique, not_null, indexed)]  // Add index hint
+    pub id: i64,
     pub email: String,
-    #[model(not_null, indexed)]         // Add index hint
     pub name: String,
-    #[model(indexed)]                   // Add index hint
-    pub created_at: String,
+    pub created_at: i64, // unix seconds
 }
 
-// Batch operations for better performance
+// Batch operations: one round trip instead of one per row
 impl OptimizedUser {
-    pub async fn create_batch(users: Vec<Self>) -> Result<Vec<Self>> {
-        // In a real implementation, this would use bulk insert
-        let mut results = Vec::with_capacity(users.len());
-        
-        for mut user in users {
-            // Simulate batch insert
-            user.id = rand::random::<i32>(); // Simulate auto-increment
-            results.push(user);
-        }
-        
-        Ok(results)
+    pub async fn create_batch(db: &DbPool, users: &mut [Self]) -> DbResult<()> {
+        Self::insert_many(db, users).await
     }
-    
-    pub async fn find_by_ids(ids: &[i32]) -> Result<Vec<Self>> {
-        // Use IN clause instead of multiple individual queries
-        let id_list: String = ids.iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        
-        // In a real implementation, this would execute: 
-        // SELECT * FROM optimized_users WHERE id IN (...)
-        Ok(vec![]) // Placeholder
+
+    pub async fn find_by_ids(db: &DbPool, ids: &[i64]) -> DbResult<Vec<Self>> {
+        // a single WHERE id IN (...) query
+        Self::find_many(db, ids).await
     }
-    
-    pub async fn find_with_pagination(page: u32, per_page: u32) -> Result<(Vec<Self>, u32)> {
-        // Implement efficient pagination
-        let offset = (page - 1) * per_page;
-        
-        // In a real implementation, this would execute:
-        // SELECT * FROM optimized_users LIMIT per_page OFFSET offset
-        let users = vec![]; // Placeholder
-        let total_count = 100; // Placeholder
-        
-        Ok((users, total_count))
+
+    pub async fn find_with_pagination(db: &DbPool, page: usize, per_page: usize) -> Result<Vec<Self>, OrmError> {
+        // LIMIT / OFFSET
+        Self::all_paginated(db, Pagination::from_page(page, per_page)?).await
     }
-    
-    pub async fn update_batch(updates: Vec<(i32, String)>) -> Result<u32> {
-        // Batch update implementation
-        let mut affected_rows = 0;
-        
-        for (id, name) in updates {
-            // In a real implementation, this would execute:
-            // UPDATE optimized_users SET name = ? WHERE id = ?
-            affected_rows += 1; // Placeholder
-        }
-        
-        Ok(affected_rows)
+
+    pub async fn update_batch(db: &DbPool, users: &mut [Self]) -> DbResult<()> {
+        Self::update_many(db, users).await
     }
 }
 
-// Connection pooling optimization
-use std::sync::Arc;
-use tokio::sync::Semaphore;
-
-#[derive(Clone)]
-pub struct OptimizedDbPool {
-    semaphore: Arc<Semaphore>,
-    connections: Vec<Arc<dyn DatabaseConnection>>,
+// Connection pooling: DbPool is the pool, size it for your database
+async fn connect(url: &str) -> DbResult<DbPool> {
+    let options = PoolOptions {
+        max_connections: 20,
+        min_connections: 2,
+        ..PoolOptions::default()
+    };
+    DbPool::connect_with_options(url, options).await
 }
+# let _ = connect;
 
-pub trait DatabaseConnection: Send + Sync {
-    fn execute(&self, query: &str) -> Result<()>;
-    fn query(&self, query: &str) -> Result<Vec<serde_json::Value>>;
-}
-
-impl OptimizedDbPool {
-    pub fn new(max_connections: usize) -> Self {
-        Self {
-            semaphore: Arc::new(Semaphore::new(max_connections)),
-            connections: Vec::new(), // In a real implementation, populate with actual connections
-        }
-    }
-    
-    pub async fn with_connection<F, R>(&self, operation: F) -> Result<R>
-    where
-        F: FnOnce(&dyn DatabaseConnection) -> Result<R>,
-    {
-        let _permit = self.semaphore.acquire().await
-            .map_err(|_| Error::InternalServerError("Connection pool error".to_string()))?;
-        
-        // In a real implementation, lease a connection and execute the operation
-        // This is a simplified example
-        let conn = self.get_connection()?;
-        operation(conn.as_ref())
-    }
-    
-    fn get_connection(&self) -> Result<Arc<dyn DatabaseConnection>> {
-        // In a real implementation, return an available connection
-        Err(Error::InternalServerError("Not implemented".to_string()))
-    }
-}
-
-// Query optimization with prepared statements
-pub struct PreparedStatement {
-    query: String,
-    param_types: Vec<DbType>,
-}
-
-#[derive(Debug)]
-pub enum DbType {
-    Integer,
-    Text,
-    Boolean,
-    Timestamp,
-}
-
-impl PreparedStatement {
-    pub fn new(query: &str) -> Self {
-        // Parse query to identify parameter types
-        Self {
-            query: query.to_string(),
-            param_types: vec![], // In a real implementation, parse parameter types
-        }
-    }
-    
-    pub async fn execute(&self, params: &[&dyn ToSql]) -> Result<()> {
-        // Execute prepared statement with parameters
-        // This would use the actual database driver
-        Ok(())
-    }
-}
-
-pub trait ToSql {
-    fn to_sql(&self) -> String;
-}
+// Values passed through query() and the model methods are bound, not
+// interpolated, and sqlx keeps prepared statements per connection.
 ```
 
 ## Caching Strategies
 
 Implement effective caching:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{RwLock, Mutex};
+use tokio::sync::RwLock;
 use std::time::{Duration, Instant};
+# #[derive(Model, FromRow, Serialize, Deserialize)]
+# #[model(table = "optimized_users")]
+# pub struct OptimizedUser { pub id: i64, pub email: String, pub name: String, pub created_at: i64 }
 
 // In-memory cache with TTL
 #[derive(Clone)]
@@ -268,7 +160,7 @@ impl InMemoryCache {
             default_ttl,
         }
     }
-    
+
     pub async fn get(&self, key: &str) -> Option<String> {
         let store = self.store.read().await;
         if let Some(entry) = store.get(key) {
@@ -282,35 +174,35 @@ impl InMemoryCache {
             None
         }
     }
-    
+
     pub async fn set(&self, key: String, value: String, ttl: Option<Duration>) -> Result<()> {
         let ttl = ttl.unwrap_or(self.default_ttl);
-        
+
         let mut store = self.store.write().await;
-        
+
         // Clean up expired entries if capacity is exceeded
         if store.len() >= self.capacity {
             store.retain(|_, entry| entry.timestamp.elapsed() < entry.ttl);
         }
-        
+
         store.insert(key, CacheEntry {
             value,
             timestamp: Instant::now(),
             ttl,
         });
-        
+
         Ok(())
     }
-    
+
     pub async fn delete(&self, key: &str) -> Result<bool> {
         let mut store = self.store.write().await;
         Ok(store.remove(key).is_some())
     }
-    
+
     pub async fn clear_expired(&self) -> Result<usize> {
         let mut store = self.store.write().await;
         let mut removed_count = 0;
-        
+
         store.retain(|_, entry| {
             if entry.timestamp.elapsed() >= entry.ttl {
                 removed_count += 1;
@@ -319,12 +211,12 @@ impl InMemoryCache {
                 true
             }
         });
-        
+
         Ok(removed_count)
     }
 }
 
-// Redis-like cache implementation
+// Redis-like cache, stubbed here; toxi::cache has a real Redis backend
 pub struct RedisCache {
     client: Arc<MockRedisClient>, // In a real implementation, use actual Redis client
 }
@@ -335,11 +227,11 @@ impl MockRedisClient {
     pub async fn get(&self, _key: &str) -> Option<String> {
         Some("cached_value".to_string()) // Placeholder
     }
-    
+
     pub async fn set(&self, _key: &str, _value: &str, _ttl: Duration) -> Result<()> {
         Ok(()) // Placeholder
     }
-    
+
     pub async fn del(&self, _key: &str) -> Result<bool> {
         Ok(true) // Placeholder
     }
@@ -351,158 +243,119 @@ impl RedisCache {
             client: Arc::new(MockRedisClient),
         }
     }
-    
+
     pub async fn get(&self, key: &str) -> Result<Option<String>> {
         Ok(self.client.get(key).await)
     }
-    
+
     pub async fn set(&self, key: &str, value: &str, ttl: Duration) -> Result<()> {
         self.client.set(key, value, ttl).await
     }
-    
+
     pub async fn delete(&self, key: &str) -> Result<bool> {
         self.client.del(key).await
     }
 }
 
-// Cache middleware
-async fn caching_middleware(
-    req: Request,
-    next: Next,
-    State(cache): State<Arc<InMemoryCache>>
-) -> Result<Response> {
-    if req.method() != http::Method::GET {
-        // Only cache GET requests
-        return next.run(req).await;
-    }
-    
-    let cache_key = format!("response_{}_{}", req.method(), req.uri());
-    
-    // Try to get from cache
-    if let Some(cached_response) = cache.get(&cache_key).await {
-        return Ok(Response::html(cached_response));
-    }
-    
-    // Execute request
-    let response = next.run(req).await?;
-    
-    // Cache successful responses
-    if response.status().is_success() {
-        let response_clone = response.clone(); // In a real implementation, serialize response
-        cache.set(cache_key, "cached_response".to_string(), Some(Duration::from_secs(300))).await?;
-    }
-    
-    Ok(response)
+// For whole responses, use the built-in CacheLayer around the router
+fn cached(router: Router) -> CacheMiddleware<Router> {
+    let layer = CacheLayer::builder()
+        .default_ttl(Duration::from_secs(300))
+        .cache_get(true)
+        .build();
+    ServiceBuilder::new().layer(layer).service(router)
 }
 
 // Cache-aside pattern implementation
 pub struct CachedRepository {
     cache: Arc<InMemoryCache>,
-    db_pool: OptimizedDbPool,
+    db: DbPool,
 }
 
 impl CachedRepository {
-    pub fn new(cache: Arc<InMemoryCache>, db_pool: OptimizedDbPool) -> Self {
-        Self { cache, db_pool }
+    pub fn new(cache: Arc<InMemoryCache>, db: DbPool) -> Self {
+        Self { cache, db }
     }
-    
-    pub async fn get_user(&self, id: i32) -> Result<Option<OptimizedUser>> {
+
+    pub async fn get_user(&self, id: i64) -> Result<Option<OptimizedUser>> {
         let cache_key = format!("user_{}", id);
-        
-        // Try cache first
+
+        // try cache first
         if let Some(cached) = self.cache.get(&cache_key).await {
             return Ok(serde_json::from_str(&cached).ok());
         }
-        
-        // Cache miss, query database
-        let user = self.db_pool.with_connection(|conn| {
-            // Execute SELECT * FROM users WHERE id = ?
-            Ok(None::<OptimizedUser>) // Placeholder
-        }).await?;
-        
-        // Cache the result if found
+
+        // miss, ask the database
+        let user = OptimizedUser::find(&self.db, id)
+            .await
+            .map_err(|e| Error::InternalServerError(e.to_string()))?;
+
         if let Some(ref user) = user {
             if let Ok(serialized) = serde_json::to_string(user) {
                 self.cache.set(cache_key, serialized, Some(Duration::from_secs(600))).await?;
             }
         }
-        
+
         Ok(user)
     }
-    
-    pub async fn invalidate_user_cache(&self, id: i32) -> Result<()> {
+
+    pub async fn invalidate_user_cache(&self, id: i64) -> Result<()> {
         let cache_key = format!("user_{}", id);
         self.cache.delete(&cache_key).await?;
         Ok(())
     }
 }
+# let _ = cached;
 ```
 
 ## Memory Management
 
 Optimize memory usage:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 // Efficient data structures
 pub struct EfficientDataStructures;
 
 impl EfficientDataStructures {
-    // Use SmallVec for small collections that may grow
-    pub fn use_small_collections() -> Result<()> {
-        use smallvec::SmallVec;
-        
-        // Stack-allocated for small arrays, heap-allocated for larger ones
-        let mut small_vec: SmallVec<[u32; 4]> = SmallVec::new();
-        small_vec.push(1);
-        small_vec.push(2);
-        small_vec.push(3);
-        small_vec.push(4);
-        // If we add a 5th element, it moves to heap allocation
-        
-        Ok(())
-    }
-    
-    // Use String instead of &str when ownership is needed
+    // Pre-allocate, and share instead of cloning
     pub fn efficient_string_handling() -> Result<()> {
-        let mut buffer = String::with_capacity(1024); // Pre-allocate
-        
-        // Efficient string building
+        let mut buffer = String::with_capacity(1024);
+
         buffer.push_str("Hello");
         buffer.push(' ');
         buffer.push_str("World");
-        
-        // Avoid unnecessary clones
-        let shared_string = Arc::new(buffer);
-        
+
+        // clones of an Arc are cheap
+        let _shared_string = Arc::new(buffer);
+
         Ok(())
     }
-    
+
     // Use Cow (Clone on Write) for flexible string handling
-    pub fn cow_example(input: &str) -> std::borrow::Cow<str> {
+    pub fn cow_example(input: &str) -> std::borrow::Cow<'_, str> {
         if input.contains("transform") {
             std::borrow::Cow::Owned(input.replace("transform", "optimized"))
         } else {
             std::borrow::Cow::Borrowed(input)
         }
     }
-    
-    // Use interned strings for repeated values
+
+    // Map repeated strings to small ids
     pub fn interned_strings_example() -> Result<()> {
         use std::collections::HashMap;
-        
-        // For repeated string values, consider interning
+
         let mut string_interner = HashMap::new();
         string_interner.insert("status_active", 1);
         string_interner.insert("status_inactive", 2);
-        
+
         Ok(())
     }
 }
 
-// Memory pool for frequently allocated objects
+// Pool for objects that are costly to build
 pub struct ObjectPool<T> {
     objects: Arc<Mutex<Vec<T>>>,
     factory: Box<dyn Fn() -> T + Send + Sync>,
@@ -514,27 +367,19 @@ impl<T: Send + 'static> ObjectPool<T> {
         for _ in 0..initial_size {
             objects.push(factory());
         }
-        
+
         Self {
             objects: Arc::new(Mutex::new(objects)),
             factory,
         }
     }
-    
-    pub async fn get(&self) -> PooledObject<T> {
-        let mut objects = self.objects.lock().await;
-        
-        if let Some(obj) = objects.pop() {
-            PooledObject {
-                obj: Some(obj),
-                pool: self.objects.clone(),
-            }
-        } else {
-            // Create new object if pool is empty
-            PooledObject {
-                obj: Some((self.factory)()),
-                pool: self.objects.clone(),
-            }
+
+    pub fn get(&self) -> PooledObject<T> {
+        // a std Mutex: held only for a push or pop, never across an await
+        let obj = self.objects.lock().unwrap().pop().unwrap_or_else(|| (self.factory)());
+        PooledObject {
+            obj: Some(obj),
+            pool: self.objects.clone(),
         }
     }
 }
@@ -546,7 +391,7 @@ pub struct PooledObject<T> {
 
 impl<T> std::ops::Deref for PooledObject<T> {
     type Target = T;
-    
+
     fn deref(&self) -> &Self::Target {
         self.obj.as_ref().unwrap()
     }
@@ -561,63 +406,75 @@ impl<T> std::ops::DerefMut for PooledObject<T> {
 impl<T> Drop for PooledObject<T> {
     fn drop(&mut self) {
         if let Some(obj) = self.obj.take() {
-            // Return object to pool
-            let mut pool = self.pool.blocking_lock();
-            pool.push(obj);
+            // back to the pool
+            self.pool.lock().unwrap().push(obj);
         }
     }
 }
 
 // Memory-efficient JSON handling
-use serde_json;
-
 pub struct EfficientJsonHandler;
 
 impl EfficientJsonHandler {
-    pub async fn handle_large_json(req: Request) -> Result<Response> {
-        use bytes::Bytes;
-        
-        // For large JSON payloads, process incrementally
-        let body_bytes = hyper::body::to_bytes(req.into_body()).await
-            .map_err(|e| Error::InternalServerError(e.to_string()))?;
-        
-        // Parse JSON efficiently
+    pub async fn handle_large_json(RawBody(body_bytes): RawBody<bytes::Bytes>) -> Result<Response> {
+        // RawBody<Bytes> hands over the body without copying, within the server's body limit
         let parsed: serde_json::Value = serde_json::from_slice(&body_bytes)
             .map_err(|e| Error::BadRequest(e.to_string()))?;
-        
-        // Process only needed fields to avoid memory overhead
-        let result = process_needed_fields(&parsed);
-        
+
+        // keep only the fields you need
+        let result = Self::process_needed_fields(&parsed);
+
         Ok(Response::json(result))
     }
-    
+
     pub fn process_needed_fields(value: &serde_json::Value) -> serde_json::Value {
         match value {
             serde_json::Value::Object(map) => {
-                // Only extract needed fields
                 let mut result = serde_json::Map::new();
-                
+
                 if let Some(id) = map.get("id") {
                     result.insert("id".to_string(), id.clone());
                 }
-                
+
                 if let Some(name) = map.get("name") {
                     result.insert("name".to_string(), name.clone());
                 }
-                
+
                 serde_json::Value::Object(result)
             }
             _ => value.clone(),
         }
     }
 }
+
+let pool = ObjectPool::new(Box::new(|| Vec::<u8>::with_capacity(4096)), 2);
+{
+    let mut buf = pool.get();
+    buf.extend_from_slice(b"hello");
+}
+assert_eq!(pool.objects.lock().unwrap().len(), 2);
+assert_eq!(EfficientDataStructures::cow_example("transform me"), "optimized me");
+```
+
+Small collections that usually fit on the stack can use the `smallvec` crate:
+
+```rust,ignore
+// Needs the smallvec crate.
+use smallvec::SmallVec;
+
+// inline for up to 4 items, moves to the heap on the 5th
+let mut small_vec: SmallVec<[u32; 4]> = SmallVec::new();
+small_vec.push(1);
+small_vec.push(2);
+small_vec.push(3);
+small_vec.push(4);
 ```
 
 ## Concurrency and Parallelism
 
 Optimize concurrent operations:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 use tokio::task;
 use std::sync::Arc;
@@ -628,18 +485,18 @@ pub struct ParallelProcessor;
 impl ParallelProcessor {
     pub async fn process_requests_in_parallel(requests: Vec<Request>) -> Result<Vec<Response>> {
         let mut handles = Vec::new();
-        
+
         for request in requests {
             let handle = task::spawn(async move {
                 // Process each request in parallel
                 process_single_request(request).await
             });
-            
+
             handles.push(handle);
         }
-        
+
         let mut responses = Vec::with_capacity(handles.len());
-        
+
         for handle in handles {
             match handle.await {
                 Ok(response_result) => {
@@ -653,10 +510,10 @@ impl ParallelProcessor {
                 }
             }
         }
-        
+
         Ok(responses)
     }
-    
+
     pub async fn process_data_streams(data_chunks: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
         // Process data chunks in parallel
         let handles: Vec<_> = data_chunks
@@ -667,9 +524,9 @@ impl ParallelProcessor {
                 })
             })
             .collect();
-        
+
         let mut results = Vec::new();
-        
+
         for handle in handles {
             if let Ok(processed_chunk) = handle.await {
                 if let Ok(chunk) = processed_chunk {
@@ -677,7 +534,7 @@ impl ParallelProcessor {
                 }
             }
         }
-        
+
         Ok(results)
     }
 }
@@ -705,41 +562,45 @@ impl RateLimitedProcessor {
             semaphore: Arc::new(Semaphore::new(concurrent_limit)),
         }
     }
-    
+
     pub async fn process_with_limit<F, R>(&self, operation: F) -> Result<R>
     where
         F: std::future::Future<Output = Result<R>>,
     {
         let _permit = self.semaphore.acquire().await
             .map_err(|_| Error::InternalServerError("Semaphore error".to_string()))?;
-        
+
         operation.await
     }
-    
-    pub async fn process_batch_with_limit<T, F, R>(
+
+    pub async fn process_batch_with_limit<T, F, R, P>(
         &self,
         items: Vec<T>,
-        processor: impl Fn(T) -> F,
+        processor: P,
     ) -> Result<Vec<R>>
     where
-        F: std::future::Future<Output = Result<R>>,
+        T: Send + 'static,
+        R: Send + 'static,
+        F: std::future::Future<Output = Result<R>> + Send + 'static,
+        P: Fn(T) -> F + Clone + Send + 'static,
     {
         let mut handles = Vec::new();
-        
+
         for item in items {
             let semaphore = self.semaphore.clone();
+            let processor = processor.clone();
             let future = async move {
                 let _permit = semaphore.acquire().await
                     .map_err(|_| Error::InternalServerError("Semaphore error".to_string()))?;
-                
+
                 processor(item).await
             };
-            
+
             handles.push(task::spawn(future));
         }
-        
+
         let mut results = Vec::new();
-        
+
         for handle in handles {
             match handle.await {
                 Ok(result) => {
@@ -752,7 +613,7 @@ impl RateLimitedProcessor {
                 }
             }
         }
-        
+
         Ok(results)
     }
 }
@@ -764,25 +625,25 @@ impl AsyncBestPractices {
     // Use join! for independent operations
     pub async fn parallel_independent_operations() -> Result<()> {
         use tokio::join;
-        
+
         let user_future = fetch_user_data();
         let product_future = fetch_product_data();
         let order_future = fetch_order_data();
-        
+
         let (user_result, product_result, order_result) = join!(user_future, product_future, order_future);
-        
+
         // Process results
         let _user = user_result?;
         let _product = product_result?;
         let _order = order_result?;
-        
+
         Ok(())
     }
-    
+
     // Use select! for racing operations
     pub async fn racing_operations() -> Result<String> {
         use tokio::select;
-        
+
         select! {
             result = fetch_from_primary_db() => {
                 Ok(result?)
@@ -792,11 +653,11 @@ impl AsyncBestPractices {
                 Ok(result?)
             }
             _ = tokio::time::sleep(tokio::time::Duration::from_secs(5)) => {
-                Err(Error::Timeout)
+                Err(Error::ServiceUnavailable("timed out".to_string()))
             }
         }
     }
-    
+
     // Use spawn_blocking for CPU-intensive work
     pub async fn cpu_intensive_work() -> Result<()> {
         let result = task::spawn_blocking(|| {
@@ -804,10 +665,10 @@ impl AsyncBestPractices {
             perform_cpu_intensive_calculation()
         }).await
         .map_err(|e| Error::InternalServerError(e.to_string()))?;
-        
+
         // Process result
         let _processed = result;
-        
+
         Ok(())
     }
 }
@@ -828,234 +689,239 @@ async fn fetch_from_backup_db() -> Result<String> { Ok("backup_data".to_string()
 
 Optimize network performance:
 
-```rust,ignore
+```rust
+use std::hash::{DefaultHasher, Hash, Hasher};
 use toxi::prelude::*;
+use toxi::middleware::CompressLayer;
+use toxi_template::static_handler;
+# async fn index() -> Result<Response> { Ok(Response::text("ok")) }
 
-// HTTP/2 and HTTP/3 optimizations
-pub struct HttpOptimizations;
-
-impl HttpOptimizations {
-    // Enable HTTP/2 server push (when available)
-    pub fn configure_http2_server() -> Result<()> {
-        // In a real implementation, configure HTTP/2 settings
-        // Enable server push, header compression, multiplexing
-        
-        Ok(())
-    }
-    
-    // Connection reuse and keep-alive
-    pub fn configure_keep_alive() -> Result<()> {
-        // In a real implementation, configure connection pooling
-        // Set appropriate keep-alive timeouts
-        
-        Ok(())
-    }
-    
-    // Enable compression
-    pub fn enable_compression() -> Result<()> {
-        // In a real implementation, enable gzip/brotli compression
-        // Set appropriate compression levels
-        
-        Ok(())
-    }
-}
-
-// Response streaming for large data
+// Response streaming for large data: chunks go out as they are produced
 async fn stream_large_data(_req: Request) -> Result<Response> {
-    use futures::stream::{self, StreamExt};
-    use tokio_util::codec::{FramedWrite, LinesCodec};
-    use tokio_util::io::StreamReader;
-    
-    // Create a stream of data chunks
-    let chunks: Vec<Result<bytes::Bytes, std::io::Error>> = vec![
-        Ok(bytes::Bytes::from("Line 1\n")),
+    use futures::stream;
+
+    let chunks = vec![
+        Ok::<_, std::convert::Infallible>(bytes::Bytes::from("Line 1\n")),
         Ok(bytes::Bytes::from("Line 2\n")),
         Ok(bytes::Bytes::from("Line 3\n")),
     ];
-    
-    let stream = stream::iter(chunks);
-    
-    // Convert stream to response
-    // In a real implementation, this would create a streaming response
-    Ok(Response::text("Streaming response".to_string()))
+
+    Ok(Response::stream("text/plain", Body::from_stream(stream::iter(chunks))))
 }
 
-// Chunked transfer encoding for large responses
+// A body built incrementally; the server sends it chunked, you set no header
 async fn chunked_response(_req: Request) -> Result<Response> {
-    // For responses that are built incrementally
-    let mut response_builder = Response::builder();
-    
-    // Set chunked encoding header
-    response_builder.header("Transfer-Encoding", "chunked");
-    
-    // In a real implementation, this would return a chunked response
-    Ok(Response::text("Chunked response content".to_string()))
+    let (tx, body) = Body::channel();
+    tokio::spawn(async move {
+        for part in ["Chunked ", "response ", "content"] {
+            if tx.send(part).await.is_err() {
+                return; // client went away
+            }
+        }
+    });
+    Ok(Response::stream("text/plain", body))
 }
 
 // CDN-friendly headers
 async fn cdn_optimized_response(_req: Request) -> Result<Response> {
-    let mut response = Response::html("<h1>Hello World</h1>");
-    
-    // Add CDN-friendly headers
+    let html = "<h1>Hello World</h1>";
+    let mut response = Response::html(html);
+
     response.headers_mut().insert(
         "Cache-Control",
-        "public, max-age=3600".parse().unwrap() // Cache for 1 hour
+        "public, max-age=3600".parse().unwrap() // an hour
     );
-    
+
     response.headers_mut().insert(
         "Vary",
-        "Accept-Encoding".parse().unwrap() // Important for compression
+        "Accept-Encoding".parse().unwrap() // matters once compression is on
     );
-    
-    // Add ETag for validation
-    use sha2::{Sha256, Digest};
-    let mut hasher = Sha256::new();
-    hasher.update("<h1>Hello World</h1>");
-    let hash = format!("{:x}", hasher.finalize());
+
+    // ETag for revalidation; any stable hash of the body works
+    let mut hasher = DefaultHasher::new();
+    html.hash(&mut hasher);
     response.headers_mut().insert(
         "ETag",
-        format!("\"{}\"", hash).parse().unwrap()
+        format!("\"{:x}\"", hasher.finish()).parse().unwrap()
     );
-    
+
     Ok(response)
 }
 
-// Optimized static file serving
-use tokio::fs::File;
-use tokio::io::AsyncReadExt;
+let mut router = Router::new();
+router.get("/", index);
+router.get("/stream", stream_large_data);
+router.get("/chunked", chunked_response);
+router.get("/cdn", cdn_optimized_response);
+// Static files: content types, ETag, Last-Modified, 304s, ranges, and a memory cache for small files
+router.get("/static/*path", static_handler("public"));
 
-async fn optimized_static_file_handler(Path(file_path): Path<String>) -> Result<Response> {
-    // Validate path to prevent directory traversal
-    if file_path.contains("..") || file_path.starts_with('/') {
-        return Err(Error::BadRequest("Invalid file path".to_string()));
-    }
-    
-    let full_path = format!("public/{}", file_path);
-    
-    // Check if file exists
-    if !std::path::Path::new(&full_path).exists() {
-        return Err(Error::NotFound);
-    }
-    
-    // Open file
-    let mut file = File::open(&full_path).await
-        .map_err(|e| Error::InternalServerError(format!("Failed to open file: {}", e)))?;
-    
-    // Get file metadata
-    let metadata = file.metadata().await
-        .map_err(|e| Error::InternalServerError(format!("Failed to get metadata: {}", e)))?;
-    
-    // Read file content
-    let mut contents = vec![0; metadata.len() as usize];
-    file.read_exact(&mut contents).await
-        .map_err(|e| Error::InternalServerError(format!("Failed to read file: {}", e)))?;
-    
-    // Set appropriate content type
-    let content_type = get_content_type(&file_path);
-    
-    let mut response = Response::html(String::from_utf8_lossy(&contents).to_string());
-    response.headers_mut().insert(
-        "Content-Type",
-        content_type.parse().unwrap()
-    );
-    
-    // Add caching headers
-    response.headers_mut().insert(
-        "Cache-Control",
-        "public, max-age=31536000".parse().unwrap() // 1 year
-    );
-    
-    // Add ETag
-    use sha2::{Sha256, Digest};
-    let mut hasher = Sha256::new();
-    hasher.update(&contents);
-    let hash = format!("{:x}", hasher.finalize());
-    response.headers_mut().insert(
-        "ETag",
-        format!("\"{}\"", hash).parse().unwrap()
-    );
-    
-    Ok(response)
-}
-
-fn get_content_type(path: &str) -> &'static str {
-    match std::path::Path::new(path).extension().and_then(|ext| ext.to_str()) {
-        Some("html") => "text/html",
-        Some("css") => "text/css",
-        Some("js") => "application/javascript",
-        Some("json") => "application/json",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("svg") => "image/svg+xml",
-        Some("ico") => "image/x-icon",
-        Some("woff") => "font/woff",
-        Some("woff2") => "font/woff2",
-        Some("ttf") => "font/ttf",
-        Some("eot") => "application/vnd.ms-fontobject",
-        _ => "application/octet-stream",
-    }
-}
+// gzip/deflate for text responses, and HTTP/2 alongside HTTP/1.1
+let service = ServiceBuilder::new().layer(CompressLayer::new()).service(router);
+let server = Server::new(service).with_http_version(HttpVersion::Auto);
+# let _ = server;
 ```
 
 ## Profiling and Monitoring
 
 Monitor and profile your application:
 
-```rust,ignore
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::time::{Duration, Instant};
 use toxi::prelude::*;
-use std::sync::Arc;
-use tokio::time::{Duration, Instant};
+use toxi::router::Endpoint;
 
-// Performance monitoring middleware
-async fn performance_monitoring_middleware(req: Request, next: Next) -> Result<Response> {
-    let start_time = Instant::now();
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    
-    let response = next.run(req).await;
-    let elapsed = start_time.elapsed();
-    
-    // Log performance metrics
-    log_performance_metrics(&method, &uri, elapsed, response.as_ref().map(|r| r.status().as_u16()).unwrap_or(500));
-    
-    response
+type BoxFut = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+// Timing middleware: one line per request with its duration
+struct Timing<S>(S);
+
+impl<S: Endpoint> Endpoint for Timing<S> {
+    fn call(&self, req: Request) -> BoxFut {
+        let start_time = Instant::now();
+        let method = req.method().clone();
+        let path = req.uri().path().to_string();
+
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let response = next.await;
+            let status = match &response {
+                Ok(r) => r.status().as_u16(),
+                Err(e) => e.status_code().as_u16(),
+            };
+            log_request_timing(&method, &path, start_time.elapsed(), status);
+            response
+        })
+    }
 }
 
-fn log_performance_metrics(method: &http::Method, uri: &http::Uri, elapsed: Duration, status_code: u16) {
-    println!(
-        "PERFORMANCE - {} {} - {}ms - Status: {}",
-        method,
-        uri.path(),
-        elapsed.as_millis(),
-        status_code
-    );
-    
-    // In a real implementation, send to metrics collection system
-    // like Prometheus, DataDog, etc.
+fn log_request_timing(method: &http::Method, path: &str, elapsed: Duration, status_code: u16) {
+    println!("{} {} - {}ms - Status: {}", method, path, elapsed.as_millis(), status_code);
+    // or send it to your metrics system
 }
 
-// Request tracing middleware
-async fn request_tracing_middleware(req: Request, next: Next) -> Result<Response> {
-    let trace_id = uuid::Uuid::new_v4().to_string();
-    let span_id = uuid::Uuid::new_v4().to_string();
-    
-    // Add trace headers to response
-    let mut response = next.run(req).await?;
-    response.headers_mut().insert(
-        "X-Trace-ID",
-        trace_id.parse().unwrap()
-    );
-    response.headers_mut().insert(
-        "X-Span-ID",
-        span_id.parse().unwrap()
-    );
-    
-    Ok(response)
+// Tag every response with ids you can find in the logs
+struct RequestIds<S>(S);
+
+impl<S: Endpoint> Endpoint for RequestIds<S> {
+    fn call(&self, req: Request) -> BoxFut {
+        let trace_id = uuid::Uuid::new_v4().to_string();
+        let span_id = uuid::Uuid::new_v4().to_string();
+
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let mut response = next.await?;
+            response.headers_mut().insert("X-Trace-ID", trace_id.parse().unwrap());
+            response.headers_mut().insert("X-Span-ID", span_id.parse().unwrap());
+            Ok(response)
+        })
+    }
 }
+# struct TimingLayer;
+# impl<S> tower::Layer<S> for TimingLayer { type Service = Timing<S>; fn layer(&self, s: S) -> Timing<S> { Timing(s) } }
+# struct RequestIdsLayer;
+# impl<S> tower::Layer<S> for RequestIdsLayer { type Service = RequestIds<S>; fn layer(&self, s: S) -> RequestIds<S> { RequestIds(s) } }
+# let _router = Router::new().layer(TimingLayer).layer(RequestIdsLayer);
+
+// Slow query detection
+pub struct QueryProfiler {
+    slow_query_threshold: Duration,
+}
+
+impl QueryProfiler {
+    pub fn new(slow_query_threshold_ms: u64) -> Self {
+        Self {
+            slow_query_threshold: Duration::from_millis(slow_query_threshold_ms),
+        }
+    }
+
+    pub async fn execute_with_profiling<F, R>(&self, query_name: &str, operation: F) -> Result<R>
+    where
+        F: std::future::Future<Output = Result<R>>,
+    {
+        let start = Instant::now();
+        let result = operation.await;
+        let elapsed = start.elapsed();
+
+        if elapsed > self.slow_query_threshold {
+            eprintln!("SLOW QUERY WARNING - {}: {}ms", query_name, elapsed.as_millis());
+        }
+
+        result
+    }
+}
+
+// Timing a piece of code by hand
+pub struct Benchmarker;
+
+impl Benchmarker {
+    pub async fn benchmark<F, R>(name: &str, iterations: usize, operation: F) -> BenchmarkResult
+    where
+        F: Fn() -> R + Copy,
+    {
+        let start = Instant::now();
+
+        for _ in 0..iterations {
+            let _result = std::hint::black_box(operation());
+        }
+
+        let elapsed = start.elapsed();
+        let avg_time = elapsed / iterations as u32;
+
+        println!(
+            "{}: {} iterations in {:?} (avg: {:?} per iteration)",
+            name, iterations, elapsed, avg_time
+        );
+
+        BenchmarkResult {
+            name: name.to_string(),
+            iterations,
+            total_time: elapsed,
+            avg_time,
+        }
+    }
+}
+
+pub struct BenchmarkResult {
+    pub name: String,
+    pub iterations: usize,
+    pub total_time: Duration,
+    pub avg_time: Duration,
+}
+
+// Example usage
+async fn run_benchmarks() -> Result<()> {
+    Benchmarker::benchmark("string_concatenation", 10000, || {
+        let mut s = String::new();
+        s.push_str("hello");
+        s.push(' ');
+        s.push_str("world");
+        s
+    }).await;
+
+    Benchmarker::benchmark("vector_creation", 10000, || {
+        let mut v = Vec::with_capacity(10);
+        for i in 0..10 {
+            v.push(i);
+        }
+        v
+    }).await;
+
+    Ok(())
+}
+# let _ = run_benchmarks;
+```
+
+Process and system memory can be read with the `sysinfo` crate and exposed on an endpoint:
+
+```rust,ignore
+// Needs the sysinfo crate.
+use toxi::prelude::*;
 
 // Memory usage monitoring
-use sysinfo::{System, SystemExt, ProcessExt};
+use sysinfo::System;
 
 pub struct MemoryMonitor;
 
@@ -1063,18 +929,18 @@ impl MemoryMonitor {
     pub fn get_memory_usage() -> MemoryUsage {
         let mut system = System::new_all();
         system.refresh_all();
-        
+
         MemoryUsage {
             total_memory: system.total_memory(),
             used_memory: system.used_memory(),
             free_memory: system.free_memory(),
         }
     }
-    
+
     pub fn get_process_memory_usage() -> ProcessMemoryUsage {
         let mut system = System::new_all();
-        system.refresh_processes();
-        
+        system.refresh_all();
+
         if let Some(process) = system.process(sysinfo::get_current_pid().expect("Failed to get PID")) {
             ProcessMemoryUsage {
                 memory: process.memory(),
@@ -1101,10 +967,10 @@ pub struct ProcessMemoryUsage {
 }
 
 // Performance metrics endpoint
-async fn performance_metrics_endpoint(_req: Request) -> Result<Response> {
+async fn memory_metrics_endpoint(_req: Request) -> Result<Response> {
     let memory_usage = MemoryMonitor::get_memory_usage();
     let process_memory = MemoryMonitor::get_process_memory_usage();
-    
+
     let metrics = json!({
         "memory": {
             "total": memory_usage.total_memory,
@@ -1115,100 +981,8 @@ async fn performance_metrics_endpoint(_req: Request) -> Result<Response> {
         },
         "timestamp": chrono::Utc::now().to_rfc3339()
     });
-    
+
     Ok(Response::json(metrics))
-}
-
-// Slow query detection
-pub struct QueryProfiler {
-    slow_query_threshold: Duration,
-}
-
-impl QueryProfiler {
-    pub fn new(slow_query_threshold_ms: u64) -> Self {
-        Self {
-            slow_query_threshold: Duration::from_millis(slow_query_threshold_ms),
-        }
-    }
-    
-    pub async fn execute_with_profiling<F, R>(&self, query_name: &str, operation: F) -> Result<R>
-    where
-        F: std::future::Future<Output = Result<R>>,
-    {
-        let start = Instant::now();
-        let result = operation.await;
-        let elapsed = start.elapsed();
-        
-        if elapsed > self.slow_query_threshold {
-            eprintln!(
-                "SLOW QUERY WARNING - {}: {:?}ms",
-                query_name,
-                elapsed.as_millis()
-            );
-        }
-        
-        result
-    }
-}
-
-// Benchmark utilities
-pub struct Benchmarker;
-
-impl Benchmarker {
-    pub async fn benchmark<F, R>(name: &str, iterations: usize, operation: F) -> BenchmarkResult
-    where
-        F: Fn() -> R + Copy,
-    {
-        let start = Instant::now();
-        
-        for _ in 0..iterations {
-            let _result = operation();
-        }
-        
-        let elapsed = start.elapsed();
-        let avg_time = elapsed / iterations as u32;
-        
-        println!(
-            "BENCHMARK - {}: {} iterations in {:?} (avg: {:?} per iteration)",
-            name, iterations, elapsed, avg_time
-        );
-        
-        BenchmarkResult {
-            name: name.to_string(),
-            iterations,
-            total_time: elapsed,
-            avg_time,
-        }
-    }
-}
-
-pub struct BenchmarkResult {
-    pub name: String,
-    pub iterations: usize,
-    pub total_time: Duration,
-    pub avg_time: Duration,
-}
-
-// Example benchmark usage
-async fn run_benchmarks() -> Result<()> {
-    // Benchmark different operations
-    Benchmarker::benchmark("string_concatenation", 10000, || {
-        let mut s = String::new();
-        s.push_str("hello");
-        s.push(' ');
-        s.push_str("world");
-        s
-    }).await;
-    
-    Benchmarker::benchmark("vector_creation", 10000, || {
-        let mut v = Vec::with_capacity(10);
-        for i in 0..10 {
-            v.push(i);
-        }
-        v
-    }).await;
-    
-    Ok(())
 }
 ```
 
