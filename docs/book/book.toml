@@ -10,12 +10,11 @@ build-dir = "book"
 
 [output.html]
 default-theme = "light"
-git-repository-url = "https://github.com/meshackbahati/rust-toxi"
-edit-url-template = "https://github.com/meshackbahati/rust-toxi/edit/main/docs/book/{path}"
-site-url = "https://toxi.rs/docs/book/"
+git-repository-url = "https://github.com/meshackbahati/toxi-apps"
+edit-url-template = "https://github.com/meshackbahati/toxi-apps/edit/main/docs/book/{path}"
+site-url = "https://rust-toxi.dev/docs/book/"
 additional-css = ["custom.css"]
 additional-js = ["branding.js"]
-google-analytics = "G-XXXXXXXXXX"
 
 [output.html.search]
 enable = true
@@ -30,13 +29,3 @@ heading-split-level = 3
 [output.html.playground]
 editable = true
 copy-js = true
-
-[output.html.search]
-enable = true
-limit-results = 30
-teaser-word-count = 30
-use-boolean-and = true
-boost-title = 2
-boost-hierarchy = 1
-expand = true
-heading-split-level = 3

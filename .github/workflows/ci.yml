@@ -13,10 +13,40 @@ jobs:
       - uses: moonrepo/setup-rust@v1
         with:
           channel: stable
+      - name: Take the framework crates from git
+        run: sh .github/patch-crates.sh
       - name: Check apps
-        run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo check --all-targets); done
+        run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo check --all-targets) || exit 1; done
       - name: Test apps
-        run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo test); done
+        run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo test) || exit 1; done
+      - name: Check example crates
+        run: for ex in examples/*/; do echo "== $ex"; (cd $ex && cargo check --all-targets) || exit 1; done
+
+  # Every ```rust fence under docs/ is a doctest of docs-check, and every
+  # loose file in examples/ is one of its examples. A page that stops
+  # matching the crates fails here.
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: moonrepo/setup-rust@v1
+        with:
+          channel: stable
+      - name: Take the framework crates from git
+        run: sh .github/patch-crates.sh
+      - name: Every page is wired in
+        run: docs-check/gen-lib.sh && git diff --exit-code docs-check/src/lib.rs
+      - name: Examples build
+        working-directory: docs-check
+        run: cargo check --examples
+      - name: Pages compile and their examples run
+        working-directory: docs-check
+        run: cargo test --doc
+      - uses: peaceiris/actions-mdbook@v2
+        with:
+          mdbook-version: '0.4.40'
+      - name: Book builds
+        run: mdbook build docs/book --dest-dir "$RUNNER_TEMP/book"
 
   docker:
     runs-on: ubuntu-latest
@@ -46,5 +76,12 @@ jobs:
             dir: apps/serverless/echo
     steps:
       - uses: actions/checkout@v5
+      # Until 4.0 is published the image needs the same git patch. The
+      # Dockerfiles stay as a reader would use them; only CI adds the line.
+      - name: Take the framework crates from git
+        run: |
+          sh .github/patch-crates.sh
+          cp -r .cargo ${{ matrix.dir }}/
+          sed -i 's|^COPY src ./src|COPY .cargo ./.cargo\nCOPY src ./src|' ${{ matrix.dir }}/Dockerfile
       - name: Build ${{ matrix.app }} image
         run: docker build -t ${{ matrix.app }} ${{ matrix.dir }}
