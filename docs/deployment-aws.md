@@ -4,7 +4,8 @@
 
 1. Install the EB CLI and initialize:
 ```bash
-eb init --platform "Rust 1.75" --region us-east-1 my-toxi-app
+# Elastic Beanstalk has no Rust platform; deploy the Dockerfile below on the Docker platform
+eb init --platform docker --region us-east-1 my-toxi-app
 ```
 2. Configure environment properties via `.ebextensions/toxi.config`:
 ```yaml
@@ -24,7 +25,7 @@ eb create toxi-production --instance-type t3.medium --scale 2
 
 Dockerfile:
 ```dockerfile
-FROM rust:1.75-slim AS builder
+FROM rust:1.92-slim-bookworm AS builder
 WORKDIR /app
 COPY . .
 RUN cargo build --release
@@ -68,6 +69,7 @@ Attach an Application Load Balancer in front of an EC2 Auto Scaling group. Enabl
 ```rust
 // src/health.rs
 use toxi::prelude::*;
+use toxi::json_response;
 
 pub async fn health_check() -> Result<Response> {
     Ok(json_response!({"status": "ok"}))
@@ -78,28 +80,25 @@ Register the target group with stickiness *disabled*, Toxi is stateless.
 
 ## WebSocket Support with ALB
 
-ALB supports WebSocket natively (no stickiness required). Ensure `idle_timeout.timeout_seconds = 60` in the target group. Toxi handles upgrade automatically:
+ALB supports WebSocket natively (no stickiness required). Ensure `idle_timeout.timeout_seconds = 60` in the target group. The `WebSocketUpgrade` extractor does the handshake and hands you the socket:
 
 ```rust
-use toxi::realtime::{WebSocketManager, WebSocketConnection};
+use toxi::{Router, WebSocketUpgrade};
 
-async fn ws_handler(req: Request, ws_manager: &WebSocketManager) -> Result<Response> {
-    if let Some(upgrade) = req.extensions().get::<hyper::upgrade::OnUpgrade>() {
-        tokio::spawn(async move {
-            if let Ok(upgraded) = upgrade.await {
-                let mut conn = WebSocketConnection::new(upgraded);
-                while let Some(msg) = conn.recv().await {
-                    if let Ok(text) = msg {
-                        ws_manager.broadcast(&text).await;
-                    }
-                }
+let mut router = Router::new();
+router.get("/ws", |ws: WebSocketUpgrade| async move {
+    ws.on_upgrade_socket(|mut socket, _extensions| async move {
+        // echo until the client closes
+        while let Some(Ok(msg)) = socket.recv().await {
+            if msg.is_close() {
+                break;
             }
-        });
-        Ok(Response::text("connected"))
-    } else {
-        Err(Error::BadRequest("expected upgrade"))
-    }
-}
+            if (msg.is_text() || msg.is_binary()) && socket.send(msg).await.is_err() {
+                break;
+            }
+        }
+    })
+});
 ```
 
 ## RDS Database Setup
@@ -119,7 +118,7 @@ Set `DATABASE_URL=postgres://toxi_admin:<secret>@<endpoint>:5432/toxi` in enviro
 
 | Variable       | Purpose                         |
 |----------------|---------------------------------|
-| `TOXI_ENV`     | `production` / `staging`        |
+| `TOXI_ENV`     | `production` (also what an unset value means); use it on staging hosts too, since `development` turns on debug error detail |
 | `RUST_LOG`     | Log level (`info`, `debug`)     |
 | `PORT`         | HTTP listen port (default 3000) |
 | `DATABASE_URL` | Full database connection string |
@@ -158,17 +157,10 @@ Configure `RUST_LOG=info` and stream to CloudWatch via the `awslogs` driver (see
 host = "0.0.0.0"
 port = 3000
 workers = 4
-max_connections = 10000
 
 [database]
+url = "$DATABASE_URL"
 pool_size = 20
-max_lifetime_secs = 1800
-
-[logging]
-format = "json"
-level = "info"
-
-[websocket]
-max_message_size = 65536
-idle_timeout_secs = 120
 ```
+
+The connection cap is set in code with `Server::max_connections`, a total for the whole process across workers; left unset, it comes from the file descriptor limit. Log format and level depend on the logger you install (`RUST_LOG` for `env_logger` or `tracing-subscriber`'s `EnvFilter`). WebSocket frame and message limits are passed to `on_upgrade_socket_with`.
