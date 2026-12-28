@@ -20,10 +20,9 @@ usually calling one too.
 Messages are `prost` types. A method is a POST route at
 `/package.Service/Method`.
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 use toxi_core::grpc;
-# use toxi_core::{grpc, Router};
+# use toxi_core::Router;
 # #[derive(Clone, PartialEq, prost::Message)] struct GetItemRequest { #[prost(string, tag = "1")] sku: String }
 # #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
 # fn demo(router: &mut Router) {
@@ -42,8 +41,7 @@ A browser that GETs the path gets 415 rather than a confusing parse error.
 
 When the handler has to call something itself, take the context:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use std::sync::Arc;
 # use toxi_core::grpc::{self, GrpcClient, GrpcContext};
 # use toxi_core::Router;
@@ -76,8 +74,7 @@ Three more constructors, one per shape. All of them hand you a
 
 **Server streaming**, one request and many replies. Return a `Stream`:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use toxi_core::grpc::{self, GrpcContext, GrpcStream};
 # use toxi_core::Router;
 # use futures::StreamExt;
@@ -100,8 +97,7 @@ router.post(
 **Client streaming**, many requests and one reply. You get a
 `GrpcStream<Req>` to pull from:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use toxi_core::grpc::{self, GrpcContext, GrpcStream};
 # use toxi_core::Router;
 # use futures::StreamExt;
@@ -127,8 +123,7 @@ router.post(
 
 **Bidirectional**, a stream in and a stream out:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use toxi_core::grpc::{self, GrpcContext, GrpcStream};
 # use toxi_core::Router;
 # use futures::StreamExt;
@@ -149,17 +144,16 @@ router.post(
 A reply may be written before the request stream closes, so a bidi method
 can answer as it goes rather than at the end.
 
-Streaming is not only about shape. Reading 200,000 rows as one unary message
-put the first row on the wire at 33.9 ms with a 34.5 MB peak. As a server
-stream it was 0.49 ms and 7.6 MB. End to end the stream took longer, 250 ms
-against 34 ms, because every row is its own frame. Stream when the consumer
+Streaming is not only about shape. A large result sent as one unary message
+has to be built whole before the first byte leaves; as a server stream the
+first row goes out at once and memory stays flat. End to end a stream can
+take longer, because every row is its own frame. Stream when the consumer
 wants to start early or the result does not fit in memory, not to make a
 small call faster.
 
 ## The client
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 use toxi_core::grpc::GrpcClient;
 # #[derive(Clone, PartialEq, prost::Message)] struct GetItemRequest { #[prost(string, tag = "1")] sku: String }
 # #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
@@ -176,8 +170,7 @@ the handshake rather than answering a POST whose trailers never arrive.
 
 For a private CA or client certificates:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 use toxi_core::grpc::GrpcClient;
 use toxi_core::tls::ClientTls;
 # fn demo() -> toxi_core::Result<()> {
@@ -196,8 +189,7 @@ for mTLS.
 
 The streaming halves mirror the server:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use toxi_core::grpc::GrpcClient;
 # #[derive(Clone, PartialEq, prost::Message)] struct WatchRequest { #[prost(string, tag = "1")] sku: String }
 # #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
@@ -225,8 +217,7 @@ timeout still bounds getting the stream started.
 A caller's `grpc-timeout` is parsed into a real deadline, and a handler can
 read what is left of it:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # fn demo(ctx: toxi_core::grpc::GrpcContext) {
 if ctx.expired() { /* ... */ }
 let left: Option<std::time::Duration> = ctx.remaining();
@@ -246,8 +237,7 @@ chain too.
 
 ## Health
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 use toxi_core::grpc::health::HealthRegistry;
 # fn demo(router: &mut toxi_core::Router) {
 
@@ -272,12 +262,11 @@ protoc --include_imports --descriptor_set_out=shop.bin shop.proto
 
 Then serve it:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 use toxi_core::grpc::{reflection, ServerReflection};
 # fn demo(router: &mut toxi_core::Router) -> toxi_core::Result<()> {
 
-let reflection = ServerReflection::from_descriptor_set(include_bytes!("shop.bin"))?;
+let reflection = ServerReflection::from_descriptor_set(&std::fs::read("shop.bin")?)?;
 router.post(reflection::INFO, reflection.handler());
 router.post(reflection::INFO_V1ALPHA, reflection.handler());
 # Ok(()) }
