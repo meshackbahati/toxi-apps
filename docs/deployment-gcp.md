@@ -18,7 +18,7 @@ gcloud run deploy toxi-app \
   --memory 512Mi \
   --cpu 1
 ```
-Cloud Run injects `PORT` automatically, Toxi reads `$PORT`.
+Cloud Run injects `PORT` automatically. `Config::load()` (and `Application::run`, which uses it) picks up `$PORT`; also set `SERVER_HOST=0.0.0.0` or `host = "0.0.0.0"` in `toxi.toml`, since the default host is `127.0.0.1`.
 
 ## GKE (Kubernetes)
 
@@ -85,6 +85,7 @@ spec:
 #!/bin/bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source $HOME/.cargo/env
+useradd --system --no-create-home toxi
 git clone https://github.com/org/toxi-app.git /opt/toxi-app
 cd /opt/toxi-app
 cargo build --release
@@ -100,6 +101,9 @@ ExecStart=/opt/toxi-app/target/release/toxi-app
 Environment=TOXI_ENV=production
 Environment=RUST_LOG=info
 Environment=PORT=80
+Environment=SERVER_HOST=0.0.0.0
+# lets the unprivileged user bind port 80
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=always
 
 [Install]
@@ -124,14 +128,14 @@ gcloud sql users create toxi_admin --instance toxi-db --password <secret>
 Use the Cloud SQL Auth Proxy for local connections or the Unix socket for GKE/Cloud Run:
 
 ```bash
-cloud_sql_instances = "<project>:us-central1:toxi-db"
+gcloud run deploy toxi-app --add-cloudsql-instances <project>:us-central1:toxi-db
 ```
 
-Set `DATABASE_URL=postgres://toxi_admin:<secret>@//cloudsql/<instance>/toxi?host=/cloudsql/<instance>`.
+Set `DATABASE_URL=postgres://toxi_admin:<secret>@localhost/toxi?host=/cloudsql/<project>:us-central1:toxi-db`.
 
 ## Cloud Load Balancing with WebSocket
 
-Use an external HTTPS load balancer with a backend bucket or NEG. WebSocket support is automatic with HTTP/2. Create a backend service:
+Use an external HTTPS load balancer with a NEG or instance group backend. WebSocket connections pass through without extra configuration. Create a backend service:
 
 ```bash
 gcloud compute backend-services create toxi-backend \
@@ -141,7 +145,7 @@ gcloud compute backend-services create toxi-backend \
   --timeout 3600
 ```
 
-Set `idle_timeout_secs` in `toxi.toml` to match the backend timeout.
+The `--timeout` is also the longest a WebSocket connection can stay open through the load balancer.
 
 ## Secret Manager
 
@@ -176,30 +180,36 @@ gcloud compute instances add-metadata <instance> \
 
 Use the Toxi logging layer for structured output:
 ```rust
-use toxi_middleware::LoggerLayer;
+use toxi::{Request, Response, Result, Router};
+use toxi::middleware::{LoggerLayer, RequestIdLayer, ServiceBuilder};
 
-let app = LoggerLayer::new()
-    .with_format("structured")
-    .with_request_id(true);
+async fn hello(_req: Request) -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+let mut router = Router::new();
+router.get("/", hello);
+
+// one log line per request, tagged rid=<x-request-id>
+let app = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(LoggerLayer)
+    .service(router);
 ```
+
+`LoggerLayer` writes through the `log` crate; the output format is up to the logger you install, so choose one that writes JSON for Cloud Logging to parse.
 
 ## `toxi.toml`: Production Example
 
 ```toml
 [server]
 host = "0.0.0.0"
-port = { env = "PORT", default = 3000 }
-workers = { env = "TOXI_WORKERS", default = 4 }
+port = "${PORT:-3000}"
+workers = 4 # WEB_CONCURRENCY overrides this
 
 [database]
+url = "$DATABASE_URL"
 pool_size = 10
-connect_timeout_secs = 30
-
-[logging]
-format = "json"
-level = "info"
-
-[websocket]
-max_message_size = 65536
-idle_timeout_secs = 600
 ```
+
+Logging is configured by the logger you install, and WebSocket limits in code with `on_upgrade_socket_with`.
