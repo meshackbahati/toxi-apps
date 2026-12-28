@@ -14,7 +14,9 @@ Use distinct error types per layer:
 
 ## Public API error design
 
-A practical error payload:
+Out of the box, every `toxi::Error` answers with its status and a body of
+the form `{"error": "message"}`. If clients need more than that, a
+practical error payload is:
 
 ```json
 {
@@ -26,6 +28,9 @@ A practical error payload:
 }
 ```
 
+Build it with `Response::json(...).with_status(...)` in the handler, or
+in a middleware that maps errors on the way out.
+
 Guidelines:
 
 - stable `code` values for machines
@@ -34,16 +39,21 @@ Guidelines:
 
 ## Mapping typed errors to status codes
 
-Recommended map:
+Recommended map, with the `toxi::Error` variant that answers with each:
 
-- validation -> 400
-- unauthenticated -> 401
-- unauthorized -> 403
-- not found -> 404
-- conflict -> 409
-- rate limited -> 429
-- dependency failure -> 502/503
-- internal -> 500
+- malformed input -> 400 (`BadRequest`)
+- validation -> 422 (`Validation`)
+- unauthenticated -> 401 (`Unauthorized`)
+- unauthorized -> 403 (`Forbidden`)
+- not found -> 404 (`NotFound`)
+- conflict -> 409 (`Conflict`)
+- rate limited -> 429 (`RateLimited`)
+- dependency failure -> 502/503 (`ServiceUnavailable` for 503, `Error::with_status` for anything else)
+- internal -> 500 (`InternalServerError`, or `Error::internal(err)` to keep the source)
+
+A domain error type of your own gets the same mapping from one
+`impl From<MyError> for toxi::Error`, and a handler can then return
+`Result<Response, MyError>` directly.
 
 ## Logging and tracing
 
@@ -68,22 +78,26 @@ Before a migration rollout:
 - run DB constraint violation scenarios
 - verify not-found and authorization edge cases
 
-## Ignition-Style Error Pages
+## Error detail in development
 
-Toxi includes a built-in rich HTML error page for developers. When you encounter a 500 Internal Server Error, Toxi will display a beautiful, actionable stack trace with your framework version, request details, and environment context.
+Error responses are JSON whatever the request asked for. A 4xx carries
+its message, since the client is the one who has to act on it. A 5xx
+carries only the status reason (`{"error": "Internal Server Error"}`):
+the detail goes to the log, not to the client.
 
-### Enabling the Error Page
-
-The error page is enabled by default when your application requests `text/html` and the environment is set to development:
+For local work, `TOXI_ENV=development` puts the full message back into 5xx
+bodies:
 
 ```bash
-# Display rich HTML errors
+# 5xx bodies include the error message
 TOXI_ENV=development cargo run
 ```
 
-When you switch to production:
+With `TOXI_ENV` unset, or set to anything else, the app runs as production:
 
 ```bash
-# Returns standard JSON error responses without leaking stack traces
+# 5xx bodies say only the status, nothing about the cause
 TOXI_ENV=production cargo run
 ```
+
+The variable is read once, at the first error, not per request.
