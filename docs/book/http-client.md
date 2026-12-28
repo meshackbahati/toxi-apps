@@ -165,22 +165,7 @@ async fn proxy(req: Request) -> Result<Response> {
 ```
 
 Nothing is collected in the middle. The bytes move from one socket to the
-other as they arrive, which is 22% less resident memory on pass-through
-than buffering, and means an upload larger than memory still works.
+other as they arrive, so an upload larger than memory still works.
 
 `into_bounded_body` is there when you want the response body held to the
 request's body limit instead.
-
-## Performance
-
-Measured against reqwest on the same box, same workload:
-
-| concurrency | toxi | reqwest |
-|---|---|---|
-| 32 | 266,865 rps, 8.8 MB | 167,579 rps, 9.6 MB |
-| 128 | 318,776 rps, 13.7 MB | 194,670 rps, 15.2 MB |
-
-Less resident memory at every level as well as more throughput. The
-reasons are unglamorous: one hyper rather than two in the dependency graph,
-no second body type to convert through, and a pool that is shared with the
-server's.
