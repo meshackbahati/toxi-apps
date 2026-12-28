@@ -11,11 +11,45 @@ Real-time features in Toxi include:
 - Live updates and notifications
 - Real-time collaboration features
 
+## What the crate gives you
+
+`toxi-realtime` holds the server side of push: a `WebSocketManager` of live
+connections with rooms and per-user sends, an in-process `PubSub`, and
+`SseEvent` formatting. Upgrading the request is `toxi-core`'s
+`WebSocketUpgrade`, and the read and write loop over the socket is yours.
+Everything runs in one process; put Redis or NATS between instances if you
+run more than one.
+
+```rust
+use toxi_realtime::{Message, Received, WebSocketManager};
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let manager = WebSocketManager::new();
+let (_conn, mut sub) = manager.connect(Some("alice".into())).await;
+
+manager.send_to_user("alice", Message::text("hi")).await?;
+
+match sub.recv().await? {
+    Received::Message(msg) => assert_eq!(msg.as_text(), Some("hi")),
+    Received::Lagged { count } => println!("missed {count}"),
+}
+# Ok(())
+# }
+```
+
+A connection buffers a fixed number of messages
+(`DEFAULT_CHANNEL_CAPACITY`); a client that falls behind loses the oldest
+and gets `Received::Lagged` on its next read.
+
+The sections below are older design material and do not match the crate.
+
 ## WebSocket Support
 
 WebSockets provide full-duplex communication channels over a single TCP connection:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use toxi_realtime::websocket::{WebSocket, Message, WebSocketHandler};
 
@@ -71,6 +105,7 @@ async fn websocket_upgrade(_req: Request) -> Result<Response> {
 Manage WebSocket connections with shared state:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use toxi_realtime::websocket::{WebSocket, Message};
 use std::sync::Arc;
@@ -160,6 +195,7 @@ async fn chat_websocket_handler(ws: WebSocket, state: ChatState) -> Result<()> {
 Server-Sent Events provide unidirectional server-to-client communication:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use toxi_realtime::sse::EventStream;
 
@@ -241,6 +277,7 @@ struct AuthenticatedUser {
 Implement publish-subscribe messaging for event distribution:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -345,6 +382,7 @@ async fn event_stream_websocket_handler(
 Build a notification system with real-time delivery:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -451,6 +489,7 @@ async fn notification_websocket_handler(
 Track real-time metrics and analytics:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -575,6 +614,7 @@ async fn real_time_metrics(State(analytics): State<Arc<AnalyticsService>>) -> Re
 Optimize real-time features for performance:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 
 pub struct RealTimeConfig {
@@ -649,6 +689,7 @@ impl WebSocketPool {
 Secure real-time features properly:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 
 // Secure WebSocket middleware
@@ -771,6 +812,7 @@ fn contains_malicious_content(text: &str) -> bool {
 Provide frontend integration examples:
 
 ```rust,ignore
+// Sketch, not the toxi-realtime API: see "What the crate gives you" above.
 use toxi::prelude::*;
 
 // Endpoint to get WebSocket connection details
