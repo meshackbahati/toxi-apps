@@ -61,9 +61,10 @@ In production, the OS `DATABASE_URL` and `JWT_SECRET` will override the `toxi.to
 
 Load configuration with `Config::load()`:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 use toxi_config::Config;
+# async fn create_routes(_router: &mut Router) -> Result<()> { Ok(()) }
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -73,19 +74,18 @@ async fn main() -> Result<()> {
     println!("Running on {}:{}, env={}",
         config.server.host,
         config.server.port,
-        config.app.environment,
+        config.environment().as_str(),
     );
 
-    // Access custom env vars
-    let db_url = std::env::var("DATABASE_URL")
-        .unwrap_or_else(|_| config.database.url.clone());
+    // DATABASE_URL from the environment has already been folded into config.database.url
+    let _db_url = config.database.url.clone();
 
     // Initialize database, cache, etc.
     let mut app = Application::new(config);
     create_routes(app.router_mut()).await?;
 
-    app.run().await;
-    // Alternative: create_routes() → Router::new() → Server::new(router).listen(addr)
+    app.run().await
+    // or: build a Router and call Server::new(router).listen(addr)
 }
 ```
 
@@ -99,475 +99,235 @@ TOXI_SKIP_DOTENV=1 ./target/release/myapp
 
 ## Security Hardening
 
-Implement security best practices:
+Security headers come from `SecurityHeadersLayer`, the body size limit from the server, and rate limiting from `RateLimiter` wrapped in a small middleware. Router middleware is a `tower::Layer` whose service implements `Endpoint`; layers that wrap the whole router go in a `ServiceBuilder`:
 
-```rust,ignore
-use toxi::prelude::*;
-
-// Security middleware
-async fn security_middleware(req: Request, next: Next) -> Result<Response> {
-    // Add security headers
-    let mut response = next.run(req).await?;
-    
-    // HTTP Strict Transport Security
-    response.headers_mut().insert(
-        "Strict-Transport-Security",
-        "max-age=31536000; includeSubDomains; preload".parse().unwrap()
-    );
-    
-    // X-Frame-Options
-    response.headers_mut().insert(
-        "X-Frame-Options",
-        "SAMEORIGIN".parse().unwrap()
-    );
-    
-    // X-Content-Type-Options
-    response.headers_mut().insert(
-        "X-Content-Type-Options",
-        "nosniff".parse().unwrap()
-    );
-    
-    // X-XSS-Protection
-    response.headers_mut().insert(
-        "X-XSS-Protection",
-        "1; mode=block".parse().unwrap()
-    );
-    
-    // Content Security Policy
-    response.headers_mut().insert(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' https:; connect-src 'self' https://*.sentry.io".parse().unwrap()
-    );
-    
-    // Referrer Policy
-    response.headers_mut().insert(
-        "Referrer-Policy",
-        "strict-origin-when-cross-origin".parse().unwrap()
-    );
-    
-    Ok(response)
-}
-
-// Input validation middleware
-async fn input_validation_middleware(req: Request, next: Next) -> Result<Response> {
-    // Validate content length
-    if let Some(content_length) = req.headers().get("content-length") {
-        if let Ok(length_str) = content_length.to_str() {
-            if let Ok(length) = length_str.parse::<usize>() {
-                const MAX_BODY_SIZE: usize = 10 * 1024 * 1024; // 10MB
-                if length > MAX_BODY_SIZE {
-                    return Err(Error::PayloadTooLarge);
-                }
-            }
-        }
-    }
-    
-    // Sanitize input (simplified)
-    let mut req = req;
-    validate_request_body(&mut req).await?;
-    
-    next.run(req).await
-}
-
-async fn validate_request_body(req: &mut Request) -> Result<()> {
-    // In a real implementation, this would validate and sanitize the request body
-    // Check for SQL injection patterns, XSS attempts, etc.
-    Ok(())
-}
-
-// Rate limiting middleware
-use std::collections::HashMap;
+```rust
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use std::time::{Duration, Instant};
+use toxi::prelude::*;
+use toxi::middleware::{
+    FrameOptions, RateLimitConfig, RateLimiter, SecurityHeadersConfig, SecurityHeadersLayer,
+};
+use toxi::router::Endpoint;
+# async fn index() -> Result<Response> { Ok(Response::text("ok")) }
 
-#[derive(Clone)]
-pub struct RateLimiter {
-    limits: Arc<RwLock<HashMap<String, Vec<Instant>>>>,
-    max_requests: u32,
-    window_duration: Duration,
+// Security headers on every response
+let security_headers = SecurityHeadersLayer::new(SecurityHeadersConfig {
+    // Content Security Policy
+    csp: Some(
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' data: https:; font-src 'self' https:; connect-src 'self' https://*.sentry.io"
+            .to_string(),
+    ),
+    // Strict-Transport-Security: max-age=31536000; includeSubDomains
+    hsts_max_age: Some(31_536_000),
+    frame_options: FrameOptions::SameOrigin,
+    content_type_options: true, // X-Content-Type-Options: nosniff
+    xss_protection: true,       // X-XSS-Protection: 1; mode=block
+    referrer_policy: Some("strict-origin-when-cross-origin".to_string()),
+});
+
+// Rate limiting middleware, keyed on the client address
+type BoxFut = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+
+struct RateLimit<S> {
+    inner: S,
+    limiter: Arc<RateLimiter>,
 }
 
-impl RateLimiter {
-    pub fn new(max_requests: u32, window_seconds: u64) -> Self {
-        Self {
-            limits: Arc::new(RwLock::new(HashMap::new())),
-            max_requests,
-            window_duration: Duration::from_secs(window_seconds),
-        }
-    }
-    
-    pub async fn is_allowed(&self, identifier: &str) -> bool {
-        let now = Instant::now();
-        let window_start = now - self.window_duration;
-        
-        let mut limits = self.limits.write().await;
-        
-        // Clean old requests
-        if let Some(times) = limits.get_mut(identifier) {
-            times.retain(|time| *time > window_start);
-        }
-        
-        // Check limit
-        let count = limits
-            .entry(identifier.to_string())
-            .or_insert_with(Vec::new)
-            .len();
-        
-        if count < self.max_requests as usize {
-            limits.get_mut(identifier).unwrap().push(now);
-            true
-        } else {
-            false
-        }
+impl<S: Endpoint> Endpoint for RateLimit<S> {
+    fn call(&self, req: Request) -> BoxFut {
+        // behind a proxy you trust, take the client from x-forwarded-for
+        let client_ip = req.headers()
+            .get("x-forwarded-for")
+            .and_then(|hv| hv.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let limiter = self.limiter.clone();
+        let next = self.inner.call(req);
+        Box::pin(async move {
+            if !limiter.check(&client_ip, "api").await {
+                return Err(Error::RateLimited("Too many requests".to_string()));
+            }
+            next.await
+        })
     }
 }
 
-async fn rate_limiting_middleware(
-    req: Request,
-    next: Next,
-    State(rate_limiter): State<Arc<RateLimiter>>
-) -> Result<Response> {
-    let client_ip = req.headers()
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    
-    if !rate_limiter.is_allowed(&client_ip).await {
-        return Err(Error::TooManyRequests);
+struct RateLimitLayer(Arc<RateLimiter>);
+
+impl<S> tower::Layer<S> for RateLimitLayer {
+    type Service = RateLimit<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        RateLimit { inner, limiter: self.0.clone() }
     }
-    
-    next.run(req).await
 }
+
+let limiter = Arc::new(RateLimiter::new(RateLimitConfig {
+    requests_per_minute: 100,
+    requests_per_hour: Some(2_000),
+}));
+
+let mut router = Router::new().layer(RateLimitLayer(limiter));
+router.get("/", index);
+
+let service = ServiceBuilder::new()
+    .layer(security_headers)
+    .service(router);
+
+// Bodies over the limit get 413 before your handler runs (10 MB is also the default)
+let server = Server::new(service).with_body_limit(10 * 1024 * 1024);
+# let _ = server;
 ```
 
 ## Performance Optimization
 
-Optimize your application for production performance:
+Size the database pool, cache responses, compress them, and let static assets be cached by the browser:
 
-```rust,ignore
+```rust
+use std::time::Duration;
 use toxi::prelude::*;
-use std::sync::Arc;
+use toxi::db::PoolOptions;
+use toxi::middleware::CompressLayer;
+use toxi_template::static_files::{handler_for, StaticFiles};
+# async fn index() -> Result<Response> { Ok(Response::text("ok")) }
 
-// Connection pooling configuration
-pub struct ConnectionPoolConfig {
-    pub min_connections: u32,
-    pub max_connections: u32,
-    pub acquire_timeout: std::time::Duration,
-    pub idle_timeout: std::time::Duration,
-    pub max_lifetime: std::time::Duration,
-}
-
-impl ConnectionPoolConfig {
-    pub fn production() -> Self {
-        Self {
-            min_connections: 5,
-            max_connections: 20,
-            acquire_timeout: std::time::Duration::from_secs(30),
-            idle_timeout: std::time::Duration::from_secs(600),
-            max_lifetime: std::time::Duration::from_secs(1800),
-        }
+// Connection pooling
+async fn connect_db(url: &str) -> DbResult<DbPool> {
+    let options = PoolOptions {
+        min_connections: 5,
+        max_connections: 20, // total for this pool
+        connect_timeout: Duration::from_secs(30),
+        idle_timeout: Some(Duration::from_secs(600)),
+        ..PoolOptions::default()
     }
+    .with_retries(3, Duration::from_secs(1));
+
+    DbPool::connect_with_options(url, options).await
 }
 
-// Caching middleware
-use std::collections::HashMap;
-use tokio::sync::RwLock;
+// Static files with long-lived caching, for hashed asset names.
+// StaticFiles also sets ETag and Last-Modified and answers 304s and ranges.
+let mut router = Router::new();
+router.get(
+    "/assets/*path",
+    handler_for(
+        StaticFiles::new("public/assets", Some("/assets".to_string()))
+            .with_cache_control("public, max-age=31536000, immutable"),
+    ),
+);
+router.get("/", index);
 
-#[derive(Clone)]
-pub struct CacheLayer {
-    store: Arc<RwLock<HashMap<String, CachedResponse>>>,
-    ttl: std::time::Duration,
-}
+// Response cache for GET requests, then compression
+let cache = CacheLayer::builder()
+    .default_ttl(Duration::from_secs(60))
+    .cache_get(true)
+    .build();
 
-#[derive(Clone)]
-struct CachedResponse {
-    response: Response,
-    timestamp: std::time::Instant,
-}
+let service = ServiceBuilder::new()
+    .layer(cache)
+    .layer(CompressLayer::new()) // gzip or deflate, bodies from 1 KiB
+    .service(router);
 
-impl CacheLayer {
-    pub fn new(ttl_seconds: u64) -> Self {
-        Self {
-            store: Arc::new(RwLock::new(HashMap::new())),
-            ttl: std::time::Duration::from_secs(ttl_seconds),
-        }
-    }
-    
-    pub async fn get(&self, key: &str) -> Option<Response> {
-        let cache = self.store.read().await;
-        if let Some(cached) = cache.get(key) {
-            if cached.timestamp.elapsed() < self.ttl {
-                Some(cached.response.clone())
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-    
-    pub async fn set(&self, key: String, response: Response) {
-        let mut cache = self.store.write().await;
-        cache.insert(key, CachedResponse {
-            response,
-            timestamp: std::time::Instant::now(),
-        });
-    }
-}
-
-// Caching middleware for GET requests
-async fn caching_middleware(
-    req: Request,
-    next: Next,
-    State(cache): State<Arc<CacheLayer>>
-) -> Result<Response> {
-    if req.method() == http::Method::GET {
-        let cache_key = format!("{}:{}", req.method(), req.uri());
-        
-        // Try to get from cache
-        if let Some(cached_response) = cache.get(&cache_key).await {
-            return Ok(cached_response);
-        }
-        
-        // Execute request
-        let response = next.run(req).await?;
-        
-        // Cache the response if appropriate
-        if response.status().is_success() {
-            cache.set(cache_key, response.clone()).await;
-        }
-        
-        Ok(response)
-    } else {
-        // For non-GET requests, bypass cache
-        next.run(req).await
-    }
-}
-
-// Compression middleware
-use brotli::enc::backward_references::BrotliEncoderParams;
-use flate2::write::{GzEncoder, DeflateEncoder};
-use flate2::Compression;
-
-async fn compression_middleware(req: Request, next: Next) -> Result<Response> {
-    let accept_encoding = req.headers()
-        .get("accept-encoding")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("");
-    
-    let response = next.run(req).await?;
-    
-    // Only compress if response is large enough and client accepts compression
-    let body_size = get_body_size(&response);
-    if body_size > 1024 && response.status().is_success() {
-        let mut response = response;
-        
-        if accept_encoding.contains("br") {
-            // Brotli compression
-            compress_response_br(&mut response).await?;
-        } else if accept_encoding.contains("gzip") {
-            // Gzip compression
-            compress_response_gzip(&mut response).await?;
-        } else if accept_encoding.contains("deflate") {
-            // Deflate compression
-            compress_response_deflate(&mut response).await?;
-        }
-    }
-    
-    Ok(response)
-}
-
-fn get_body_size(response: &Response) -> usize {
-    // Get the size of the response body
-    // This is a simplified implementation
-    0
-}
-
-async fn compress_response_br(response: &mut Response) -> Result<()> {
-    // Brotli compression implementation
-    response.headers_mut().insert(
-        "Content-Encoding",
-        "br".parse().unwrap()
-    );
-    Ok(())
-}
-
-async fn compress_response_gzip(response: &mut Response) -> Result<()> {
-    // Gzip compression implementation
-    response.headers_mut().insert(
-        "Content-Encoding",
-        "gzip".parse().unwrap()
-    );
-    Ok(())
-}
-
-async fn compress_response_deflate(response: &mut Response) -> Result<()> {
-    // Deflate compression implementation
-    response.headers_mut().insert(
-        "Content-Encoding",
-        "deflate".parse().unwrap()
-    );
-    Ok(())
-}
-
-// Static file serving with caching
-use std::path::Path;
-use tokio::fs;
-
-async fn static_file_handler(Path(file_path): Path<String>) -> Result<Response> {
-    // Validate path to prevent directory traversal
-    if file_path.contains("..") || file_path.starts_with('/') {
-        return Err(Error::BadRequest("Invalid file path".to_string()));
-    }
-    
-    let full_path = format!("public/{}", file_path);
-    
-    // Check if file exists
-    if !Path::new(&full_path).exists() {
-        return Err(Error::NotFound);
-    }
-    
-    // Read file
-    let contents = fs::read(&full_path).await
-        .map_err(|e| Error::InternalServerError(format!("Failed to read file: {}", e)))?;
-    
-    // Set appropriate content type
-    let content_type = get_content_type(&file_path);
-    
-    let mut response = Response::html(String::from_utf8_lossy(&contents).to_string());
-    response.headers_mut().insert(
-        "Content-Type",
-        content_type.parse().unwrap()
-    );
-    
-    // Add caching headers
-    response.headers_mut().insert(
-        "Cache-Control",
-        "public, max-age=31536000".parse().unwrap() // 1 year
-    );
-    
-    // Add ETag for cache validation
-    use sha2::{Sha256, Digest};
-    let mut hasher = Sha256::new();
-    hasher.update(&contents);
-    let hash = format!("{:x}", hasher.finalize());
-    response.headers_mut().insert(
-        "ETag",
-        format!("\"{}\"", hash).parse().unwrap()
-    );
-    
-    Ok(response)
-}
-
-fn get_content_type(path: &str) -> &'static str {
-    match std::path::Path::new(path).extension().and_then(|ext| ext.to_str()) {
-        Some("html") => "text/html",
-        Some("css") => "text/css",
-        Some("js") => "application/javascript",
-        Some("json") => "application/json",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("svg") => "image/svg+xml",
-        Some("ico") => "image/x-icon",
-        Some("woff") => "font/woff",
-        Some("woff2") => "font/woff2",
-        Some("ttf") => "font/ttf",
-        Some("eot") => "application/vnd.ms-fontobject",
-        _ => "application/octet-stream",
-    }
-}
+let server = Server::new(service);
+# let _ = (server, connect_db);
 ```
 
 ## Monitoring and Logging
 
-Implement comprehensive monitoring:
+`LoggerLayer` writes one log line per request and `MetricsLayer` records counts and durations that `toxi::utils::render_prometheus()` renders for Prometheus. If you want structured JSON logs or your own counters, write a layer:
 
-```rust,ignore
+```rust
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use toxi::prelude::*;
+use toxi::router::Endpoint;
 
-// Structured logging middleware
-async fn logging_middleware(req: Request, next: Next) -> Result<Response> {
-    let start = std::time::Instant::now();
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let user_agent = req.headers()
-        .get("user-agent")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    
-    let remote_addr = req.headers()
-        .get("x-forwarded-for")
-        .and_then(|hv| hv.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
-    
-    let response = next.run(req).await;
-    let duration = start.elapsed();
-    
-    let log_entry = json!({
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "level": "info",
-        "event": "http_request",
-        "method": method.to_string(),
-        "uri": uri.to_string(),
-        "user_agent": user_agent,
-        "remote_addr": remote_addr,
-        "status": response.as_ref().map(|r| r.status().as_u16()).unwrap_or(500),
-        "duration_ms": duration.as_millis(),
-        "service": "toxi-app"
-    });
-    
-    // Log to stdout in JSON format
-    println!("{}", log_entry);
-    
-    response
-}
+type BoxFut = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
 
-// Error logging middleware
-async fn error_logging_middleware(req: Request, next: Next) -> Result<Response> {
-    match next.run(req).await {
-        Ok(response) => Ok(response),
-        Err(error) => {
-            let error_log = json!({
+// Structured logging middleware: one JSON line per request, errors included
+struct JsonLog<S>(S);
+
+impl<S: Endpoint> Endpoint for JsonLog<S> {
+    fn call(&self, req: Request) -> BoxFut {
+        let start = std::time::Instant::now();
+        let method = req.method().to_string();
+        let uri = req.uri().to_string();
+        let user_agent = req.headers()
+            .get("user-agent")
+            .and_then(|hv| hv.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+        let remote_addr = req.headers()
+            .get("x-forwarded-for")
+            .and_then(|hv| hv.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let next = self.0.call(req);
+        Box::pin(async move {
+            let response = next.await;
+            let duration = start.elapsed();
+
+            let status = match &response {
+                Ok(r) => r.status().as_u16(),
+                Err(e) => e.status_code().as_u16(),
+            };
+            let mut log_entry = json!({
                 "timestamp": chrono::Utc::now().to_rfc3339(),
-                "level": "error",
-                "event": "http_error",
-                "error": error.to_string(),
-                "error_type": error_type_name(&error),
-                "method": req.method().to_string(),
-                "uri": req.uri().to_string(),
+                "level": "info",
+                "event": "http_request",
+                "method": method,
+                "uri": uri,
+                "user_agent": user_agent,
+                "remote_addr": remote_addr,
+                "status": status,
+                "duration_ms": duration.as_millis() as u64,
                 "service": "toxi-app"
             });
-            
-            eprintln!("{}", error_log);
-            
-            Err(error)
-        }
+
+            if let Err(error) = &response {
+                log_entry["level"] = json!("error");
+                log_entry["error"] = json!(error.to_string());
+                log_entry["error_type"] = json!(error_type_name(error));
+            }
+
+            // JSON to stdout
+            println!("{}", log_entry);
+
+            response
+        })
+    }
+}
+
+struct JsonLogLayer;
+
+impl<S> tower::Layer<S> for JsonLogLayer {
+    type Service = JsonLog<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        JsonLog(inner)
     }
 }
 
 fn error_type_name(error: &Error) -> &'static str {
     match error {
-        Error::NotFound => "NotFound",
+        Error::NotFound(_) => "NotFound",
         Error::BadRequest(_) => "BadRequest",
         Error::Unauthorized(_) => "Unauthorized",
-        Error::Forbidden => "Forbidden",
-        Error::TooManyRequests => "TooManyRequests",
-        Error::InternalServerError => "InternalServerError",
-        Error::InternalServerError(_) => "Server",
+        Error::Forbidden(_) => "Forbidden",
+        Error::RateLimited(_) => "RateLimited",
         Error::Validation(_) => "Validation",
-        Error::RateLimited => "RateLimited",
-        _ => "Unknown",
+        Error::InternalServerError(_) => "InternalServerError",
+        Error::ServiceUnavailable(_) => "ServiceUnavailable",
+        _ => "Other",
     }
 }
 
 // Metrics collection
-use std::sync::atomic::{AtomicU64, Ordering};
-
 pub struct RequestMetrics {
     pub total_requests: AtomicU64,
     pub total_errors: AtomicU64,
@@ -588,10 +348,10 @@ impl RequestMetrics {
             total_5xx: AtomicU64::new(0),
         }
     }
-    
+
     pub fn increment_request(&self, status_code: u16) {
         self.total_requests.fetch_add(1, Ordering::SeqCst);
-        
+
         match status_code {
             200..=299 => {
                 self.total_2xx.fetch_add(1, Ordering::SeqCst);
@@ -609,7 +369,7 @@ impl RequestMetrics {
             _ => {}
         }
     }
-    
+
     pub fn get_stats(&self) -> MetricsSnapshot {
         MetricsSnapshot {
             total_requests: self.total_requests.load(Ordering::SeqCst),
@@ -634,7 +394,7 @@ pub struct MetricsSnapshot {
 // Metrics endpoint
 async fn metrics_endpoint(State(metrics): State<Arc<RequestMetrics>>) -> Result<Response> {
     let stats = metrics.get_stats();
-    
+
     let metrics_json = json!({
         "uptime": get_uptime(),
         "requests": {
@@ -654,15 +414,18 @@ async fn metrics_endpoint(State(metrics): State<Arc<RequestMetrics>>) -> Result<
         },
         "health": "healthy"
     });
-    
+
     Ok(Response::json(metrics_json))
 }
 
 fn get_uptime() -> String {
-    // Calculate application uptime
-    // This would typically be tracked from application start time
+    // track this from application start
     "0h 0m 0s".to_string()
 }
+
+let mut router = Router::new().layer(JsonLogLayer);
+router.with_state(Arc::new(RequestMetrics::new()));
+router.get("/metrics", metrics_endpoint);
 ```
 
 ## Deployment Strategies
@@ -671,14 +434,15 @@ Deploy your application with various strategies:
 
 ```bash
 # Dockerfile for production deployment
-FROM rust:1.92 as builder
+FROM rust:1.92-bookworm AS builder
 
 WORKDIR /app
 COPY . .
 RUN cargo build --release
 
-FROM debian:bullseye-slim
-RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/*
+FROM debian:bookworm-slim
+# curl is for the compose healthcheck below
+RUN apt-get update && apt-get install -y ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/my_app /usr/local/bin/my_app
 EXPOSE 80
 CMD ["my_app"]
@@ -691,7 +455,7 @@ services:
     ports:
       - "80:80"
     environment:
-      - APP_ENV=production
+      - TOXI_ENV=production
       - DATABASE_URL=postgresql://user:pass@db:5432/app_prod
       - REDIS_URL=redis://redis:6379
     depends_on:
@@ -743,7 +507,7 @@ spec:
         ports:
         - containerPort: 80
         env:
-        - name: APP_ENV
+        - name: TOXI_ENV
           value: "production"
         - name: DATABASE_URL
           valueFrom:
@@ -788,7 +552,7 @@ spec:
 
 Implement health check endpoints:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
 
 // Health check endpoint
@@ -797,11 +561,11 @@ async fn health_check(_req: Request) -> Result<Response> {
     let db_healthy = check_database_health().await;
     let cache_healthy = check_cache_health().await;
     let disk_space_ok = check_disk_space().await;
-    
+
     let healthy = db_healthy && cache_healthy && disk_space_ok;
-    
+
     let status = if healthy { "healthy" } else { "unhealthy" };
-    
+
     let health_response = json!({
         "status": status,
         "checks": {
@@ -811,7 +575,7 @@ async fn health_check(_req: Request) -> Result<Response> {
         },
         "timestamp": chrono::Utc::now().to_rfc3339()
     });
-    
+
     if healthy {
         Ok(Response::json(health_response))
     } else {
@@ -822,7 +586,7 @@ async fn health_check(_req: Request) -> Result<Response> {
 async fn readiness_check(_req: Request) -> Result<Response> {
     // Readiness check - is the app ready to serve traffic?
     let ready = check_readiness_conditions().await;
-    
+
     if ready {
         Ok(Response::ok())
     } else {
@@ -864,16 +628,16 @@ async fn check_readiness_conditions() -> bool {
 
 Implement backup strategies:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use toxi::json_response;
 use tokio::fs;
-use std::path::Path;
 
 // Backup handler
 async fn backup_handler(_req: Request) -> Result<Response> {
     // Trigger a backup
     let backup_result = create_backup().await;
-    
+
     match backup_result {
         Ok(backup_info) => Ok(json_response!({
             "status": "success",
@@ -888,17 +652,17 @@ async fn create_backup() -> Result<BackupInfo> {
     let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
     let backup_filename = format!("backup_{}.sql", timestamp);
     let backup_path = format!("./backups/{}", backup_filename);
-    
+
     // Ensure backup directory exists
     fs::create_dir_all("./backups").await?;
-    
+
     // In a real app, this would export the database
     // For example: pg_dump for PostgreSQL
     tokio::time::sleep(tokio::time::Duration::from_secs(1)).await; // Simulate backup process
-    
+
     // Create a dummy backup file for the example
     fs::write(&backup_path, "/* Database backup content */").await?;
-    
+
     Ok(BackupInfo {
         filename: backup_filename,
         path: backup_path,
@@ -916,19 +680,20 @@ struct BackupInfo {
 }
 
 // Restore handler
-async fn restore_handler(
-    Path(backup_file): Path<String>,
-    _req: Request
-) -> Result<Response> {
-    let backup_path = format!("./backups/{}", backup_file);
-    
-    if !Path::new(&backup_path).exists() {
-        return Err(Error::NotFound);
+async fn restore_handler(Path(backup_file): Path<String>) -> Result<Response> {
+    // only plain file names from ./backups
+    if backup_file.contains("..") || backup_file.contains('/') || backup_file.contains('\\') {
+        return Err(Error::BadRequest("Invalid backup name".to_string()));
     }
-    
+    let backup_path = format!("./backups/{}", backup_file);
+
+    if !std::path::Path::new(&backup_path).exists() {
+        return Err(Error::NotFound(format!("No backup named {}", backup_file)));
+    }
+
     // In a real app, this would restore the database from the backup
     let restore_result = restore_from_backup(&backup_path).await;
-    
+
     match restore_result {
         Ok(_) => Ok(json_response!({
             "status": "success",
@@ -948,10 +713,10 @@ async fn restore_from_backup(_backup_path: &str) -> Result<()> {
 // List backups
 async fn list_backups(_req: Request) -> Result<Response> {
     let mut backups = Vec::new();
-    
+
     // Scan backup directory
     let mut entries = fs::read_dir("./backups").await?;
-    
+
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("sql") {
@@ -965,12 +730,12 @@ async fn list_backups(_req: Request) -> Result<Response> {
             }
         }
     }
-    
+
     // Sort by creation time (newest first)
     backups.sort_by(|a, b| {
         b["created_at"].as_str().cmp(&a["created_at"].as_str())
     });
-    
+
     Ok(json_response!({
         "backups": backups,
         "count": backups.len()
@@ -982,8 +747,10 @@ async fn list_backups(_req: Request) -> Result<Response> {
 
 Design for horizontal scaling:
 
-```rust,ignore
+```rust
+use std::sync::Arc;
 use toxi::prelude::*;
+use toxi::json_response;
 
 // Horizontal scaling considerations
 pub struct ScalableAppState {
@@ -992,6 +759,7 @@ pub struct ScalableAppState {
     pub cluster_nodes: Vec<String>,
     pub shared_cache: Arc<dyn CacheProvider>,
     pub shared_database: Arc<dyn DatabaseProvider>,
+    pub lock: Arc<dyn DistributedLock>,
 }
 
 // Cache provider trait for pluggable cache backends
@@ -1006,9 +774,11 @@ pub trait CacheProvider: Send + Sync {
 pub trait DatabaseProvider: Send + Sync {
     fn query(&self, sql: &str) -> Result<Vec<serde_json::Value>>;
     fn execute(&self, sql: &str) -> Result<u64>;
-    fn transaction<F, R>(&self, f: F) -> Result<R> 
-    where 
-        F: FnOnce(&dyn Transaction) -> Result<R>;
+    // generic, so kept off the dyn vtable
+    fn transaction<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&dyn Transaction) -> Result<R>,
+        Self: Sized;
 }
 
 pub trait Transaction {
@@ -1031,19 +801,17 @@ impl Drop for LockGuard {
 
 // Example of scaling-aware handler
 async fn distributed_handler(
-    _req: Request,
     State(app_state): State<Arc<ScalableAppState>>
 ) -> Result<Response> {
     // Use distributed locks for critical sections
-    let lock = app_state.shared_cache.acquire_lock("critical_section", 
-        std::time::Duration::from_secs(30)).await?;
-    
+    let lock = app_state.lock.acquire("critical_section", std::time::Duration::from_secs(30))?;
+
     // Perform critical operation
     let result = perform_critical_operation().await?;
-    
+
     // Lock is automatically released when guard goes out of scope
     drop(lock);
-    
+
     Ok(Response::json(result))
 }
 
@@ -1055,7 +823,7 @@ async fn perform_critical_operation() -> Result<serde_json::Value> {
 // Load balancing considerations
 async fn load_balancer_health_check(_req: Request) -> Result<Response> {
     // Return light-weight health check for load balancers
-    Ok(Response::text("OK".to_string()))
+    Ok(Response::text("OK"))
 }
 
 // Instance-specific information
