@@ -100,7 +100,7 @@ az containerapp create \
   --secret-volume-mount "/mnt/secrets"
 ```
 
-Container Apps support automatic HTTP/1.1 → HTTP/2 upgrades for WebSocket.
+Container Apps ingress passes WebSocket connections through; Toxi needs no extra configuration for them.
 
 ## Azure Database for PostgreSQL / MySQL
 
@@ -161,35 +161,40 @@ az monitor app-insights component create \
   --location eastus
 ```
 
-Set `APPLICATIONINSIGHTS_CONNECTION_STRING` as an environment variable. Configure Toxi logging to emit JSON and integrate via the Application Insights SDK or a sidecar agent:
+Set `APPLICATIONINSIGHTS_CONNECTION_STRING` as an environment variable and ship the container's stdout through the Application Insights SDK or a sidecar agent. Toxi's request log, with request ids, looks like this:
 
 ```rust
-use toxi_middleware::LoggerLayer;
+use toxi::{Request, Response, Result, Router};
+use toxi::middleware::{LoggerLayer, RequestIdLayer, ServiceBuilder};
 
-let app = LoggerLayer::new()
-    .with_format("structured")
-    .with_request_id(true);
+async fn hello(_req: Request) -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+let mut router = Router::new();
+router.get("/", hello);
+
+// one log line per request, tagged rid=<x-request-id>
+let app = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(LoggerLayer)
+    .service(router);
 ```
+
+`LoggerLayer` writes through the `log` crate, so the format is whatever logger you install; pick one that emits JSON if your pipeline wants it.
 
 ## `toxi.toml`: Production Example
 
 ```toml
 [server]
 host = "0.0.0.0"
-port = { env = "PORT", default = 3000 }
+port = "${PORT:-3000}"
 workers = 4
-backlog = 1024
 
 [database]
+url = "$DATABASE_URL"
 pool_size = 10
-connect_timeout_secs = 30
-sslmode = "require"
-
-[logging]
-format = "json"
-level = "info"
-
-[websocket]
-max_message_size = 65536
-idle_timeout_secs = 300
+ssl = true
 ```
+
+`PORT` and `DATABASE_URL` from the environment also override these directly. Logging is configured by the logger you install, and WebSocket limits in code with `on_upgrade_socket_with`.
