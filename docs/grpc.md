@@ -20,8 +20,13 @@ usually calling one too.
 Messages are `prost` types. A method is a POST route at
 `/package.Service/Method`.
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
 use toxi_core::grpc;
+# use toxi_core::{grpc, Router};
+# #[derive(Clone, PartialEq, prost::Message)] struct GetItemRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# fn demo(router: &mut Router) {
 
 router.post(
     "/shop.Catalog/GetItem",
@@ -29,6 +34,7 @@ router.post(
         Ok(Item { sku: req.sku, n: 7 })
     }),
 );
+# }
 ```
 
 `grpc::unary` handles the framing, the status trailers and the content type.
@@ -36,19 +42,28 @@ A browser that GETs the path gets 415 rather than a confusing parse error.
 
 When the handler has to call something itself, take the context:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use std::sync::Arc;
+# use toxi_core::grpc::{self, GrpcClient, GrpcContext};
+# use toxi_core::Router;
+# #[derive(Clone, PartialEq, prost::Message)] struct OrderRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct Order { #[prost(message, optional, tag = "1")] item: Option<Item> }
+# fn demo(router: &mut Router, catalog: Arc<GrpcClient>) {
 router.post(
     "/shop.Orders/GetOrder",
-    grpc::unary_ctx(move |ctx, req: OrderRequest| {
+    grpc::unary_ctx(move |ctx: GrpcContext, req: OrderRequest| {
         let catalog = catalog.clone();
         async move {
             let item: Item = catalog
-                .unary_with("/shop.Catalog/GetItem", &lookup, &ctx.outgoing())
+                .unary_with("/shop.Catalog/GetItem", &req, &ctx.outgoing())
                 .await?;
             Ok(Order { item: Some(item) })
         }
     }),
 );
+# }
 ```
 
 `ctx.outgoing()` is the metadata for the next hop, deadline included. That
@@ -61,24 +76,43 @@ Three more constructors, one per shape. All of them hand you a
 
 **Server streaming**, one request and many replies. Return a `Stream`:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use toxi_core::grpc::{self, GrpcContext, GrpcStream};
+# use toxi_core::Router;
+# use futures::StreamExt;
+# #[derive(Clone, PartialEq, prost::Message)] struct WatchRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct BulkReply { #[prost(int32, tag = "1")] total: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
+# fn demo(router: &mut Router) {
 router.post(
     "/shop.Catalog/Watch",
-    grpc::server_stream(|_ctx, req: WatchRequest| {
-        futures_util::stream::iter(
+    grpc::server_stream(|_ctx: GrpcContext, req: WatchRequest| {
+        futures::stream::iter(
             (0..5).map(move |n| Ok(Item { sku: req.sku.clone(), n })),
         )
     }),
 );
+# }
 ```
 
 **Client streaming**, many requests and one reply. You get a
 `GrpcStream<Req>` to pull from:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use toxi_core::grpc::{self, GrpcContext, GrpcStream};
+# use toxi_core::Router;
+# use futures::StreamExt;
+# #[derive(Clone, PartialEq, prost::Message)] struct WatchRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct BulkReply { #[prost(int32, tag = "1")] total: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
+# fn demo(router: &mut Router) {
 router.post(
     "/shop.Catalog/Bulk",
-    grpc::client_stream(|_ctx, mut items: GrpcStream<Item>| async move {
+    grpc::client_stream(|_ctx: GrpcContext, mut items: GrpcStream<Item>| async move {
         let mut total = 0;
         while let Some(item) = items.next().await {
             total += item?.n;
@@ -86,19 +120,30 @@ router.post(
         Ok(BulkReply { total })
     }),
 );
+# }
 ```
 
 `collect_all()` is there when you genuinely want the lot in memory.
 
 **Bidirectional**, a stream in and a stream out:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use toxi_core::grpc::{self, GrpcContext, GrpcStream};
+# use toxi_core::Router;
+# use futures::StreamExt;
+# #[derive(Clone, PartialEq, prost::Message)] struct WatchRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct BulkReply { #[prost(int32, tag = "1")] total: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
+# fn demo(router: &mut Router) {
 router.post(
     "/shop.Catalog/Chat",
-    grpc::bidi_stream(|_ctx, requests: GrpcStream<Msg>| {
+    grpc::bidi_stream(|_ctx: GrpcContext, requests: GrpcStream<Msg>| {
         requests.map(|m| m.map(|m| Msg { text: m.text.to_uppercase() }))
     }),
 );
+# }
 ```
 
 A reply may be written before the request stream closes, so a bidi method
@@ -113,11 +158,16 @@ small call faster.
 
 ## The client
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
 use toxi_core::grpc::GrpcClient;
+# #[derive(Clone, PartialEq, prost::Message)] struct GetItemRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# async fn demo(request: GetItemRequest) -> toxi_core::Result<()> {
 
 let client = GrpcClient::new("https://catalog.internal:443")?;
 let item: Item = client.unary("/shop.Catalog/GetItem", &request).await?;
+# Ok(()) }
 ```
 
 `https://` trusts the public roots and fills in port 443. `http://` is h2c.
@@ -126,15 +176,33 @@ the handshake rather than answering a POST whose trailers never arrive.
 
 For a private CA or client certificates:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+use toxi_core::grpc::GrpcClient;
+use toxi_core::tls::ClientTls;
+# fn demo() -> toxi_core::Result<()> {
+
+let tls = ClientTls::new()
+    .private_roots_only()
+    .root_ca_pem("mesh-ca.pem")?;
 let client = GrpcClient::new("https://catalog.internal")?
-    .with_tls(ClientTls::from_pem(ca_pem)?)?
+    .with_tls(tls)?
     .server_name("catalog.internal")?;
+# Ok(()) }
 ```
+
+`client_auth_pem(cert, key)` on the same builder adds a client certificate
+for mTLS.
 
 The streaming halves mirror the server:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use toxi_core::grpc::GrpcClient;
+# #[derive(Clone, PartialEq, prost::Message)] struct WatchRequest { #[prost(string, tag = "1")] sku: String }
+# #[derive(Clone, PartialEq, prost::Message)] struct Item { #[prost(string, tag = "1")] sku: String, #[prost(int32, tag = "2")] n: i32 }
+# #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
+# async fn demo(client: GrpcClient, req: WatchRequest) -> toxi_core::Result<()> {
 let mut stream = client.server_stream::<_, Item>("/shop.Catalog/Watch", &req).await?;
 while let Some(item) = stream.next().await {
     println!("{:?}", item?);
@@ -143,21 +211,29 @@ while let Some(item) = stream.next().await {
 let (sink, mut replies) = client.bidi::<Msg, Msg>("/shop.Catalog/Chat").await?;
 sink.send(&Msg { text: "hello".into() }).await?;
 sink.finish();
+# let _ = replies.next().await;
+# Ok(()) }
 ```
 
-`timeout` sets the deadline for unary calls, `stream_timeout` for streaming
-ones. A client built with `GrpcClient::new` has a default deadline; a call
-is never left running forever because nobody set one.
+`timeout` sets the deadline for unary calls, ten seconds unless you change
+it. `stream_timeout` bounds a whole streaming call and is unset by default,
+because a stream often lives as long as the thing it watches; the unary
+timeout still bounds getting the stream started.
 
 ## Deadlines
 
 A caller's `grpc-timeout` is parsed into a real deadline, and a handler can
 read what is left of it:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# fn demo(ctx: toxi_core::grpc::GrpcContext) {
 if ctx.expired() { /* ... */ }
-let left = ctx.remaining();
+let left: Option<std::time::Duration> = ctx.remaining();
+# }
 ```
+
+`remaining()` is `None` when the caller sent no deadline.
 
 The part worth knowing: **the deadline survives a hop through plain HTTP**.
 An edge service with a 1500 ms budget that calls a gRPC service, which calls
@@ -170,11 +246,16 @@ chain too.
 
 ## Health
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+use toxi_core::grpc::health::HealthRegistry;
+# fn demo(router: &mut toxi_core::Router) {
+
 let health = HealthRegistry::new();
 health.set_serving("shop.Catalog");
 
 router.post("/grpc.health.v1.Health/Check", health.handler());
+# }
 ```
 
 `set_not_serving` and `set_all_not_serving` are there for a drain. The
@@ -191,18 +272,25 @@ protoc --include_imports --descriptor_set_out=shop.bin shop.proto
 
 Then serve it:
 
-```rust
+```rust,ignore
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+use toxi_core::grpc::{reflection, ServerReflection};
+# fn demo(router: &mut toxi_core::Router) -> toxi_core::Result<()> {
+
 let reflection = ServerReflection::from_descriptor_set(include_bytes!("shop.bin"))?;
-router.post("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", reflection.handler());
+router.post(reflection::INFO, reflection.handler());
+router.post(reflection::INFO_V1ALPHA, reflection.handler());
+# Ok(()) }
 ```
 
-Register the `v1alpha` path as well if you want older clients to work.
+`reflection::INFO` is `/grpc.reflection.v1.ServerReflection/ServerReflectionInfo`;
+the `v1alpha` path is for older clients.
 Descriptors are handed back byte for byte, never decoded and re-encoded, and
 a file comes back with its transitive imports.
 
 With that in place:
 
-```
+```text
 $ grpcurl -cacert ca.pem localhost:8443 list
 shop.Catalog
 
