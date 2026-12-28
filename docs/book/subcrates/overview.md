@@ -8,7 +8,7 @@ This section documents each Toxi crate, when to use it, and the primary API entr
 - `toxi-core`: router, request/response, extractors, server
 - `toxi-middleware`: reusable HTTP middleware layers
 - `toxi-config`: typed application configuration
-- `toxi-utils`: utility helpers (ids, strings, validation, dates)
+- `toxi-utils`: utility helpers (ids, strings, validation, dates, request metrics)
 
 ## Data and state crates
 
@@ -20,14 +20,14 @@ This section documents each Toxi crate, when to use it, and the primary API entr
 
 ## Security and identity crates
 
-- `toxi-auth`: JWT, RBAC, sessions, OAuth helpers
+- `toxi-auth`: password hashing, JWT, sessions, API keys, TOTP two-factor, RBAC, OAuth2
 - `toxi-security`: crypto/hash/random/sanitization helpers
 
 ## Web/API feature crates
 
 - `toxi-realtime`: websocket/sse/pubsub/event helpers
 - `toxi-template`: SSR templates + static file serving
-- `toxi-openapi`: OpenAPI spec and docs generation
+- `toxi-openapi`: OpenAPI document builder and Swagger UI serving
 - `toxi-graphql`: GraphQL schema/handler utilities
 - `toxi-mail`: SMTP + message/attachment APIs
 - `toxi-plugin`: plugin loading and lifecycle hooks
