@@ -1,6 +1,35 @@
 # OpenAPI & Swagger UI
 
-Toxi provides first-class support for automated API documentation via OpenAPI 3.1. By using the `openapi` feature, your framework automatically generates schema definitions and provides a built-in Swagger UI for testing.
+`toxi-openapi` lets you write an OpenAPI 3.1 document in Rust and serve it,
+with Swagger UI, from a Toxi router. The document is written by hand with
+`OpenApiBuilder`; nothing is read from your routes.
+
+```rust
+use toxi::core::Router;
+use toxi::openapi::{
+    get_operation, AutoDocs, OpenApiBuilder, Parameter, PathItem, Response, Schema,
+};
+
+let spec = OpenApiBuilder::new("Users API", "1.0.0")
+    .description("Everything about users")
+    .path(
+        "/users",
+        PathItem::default().with_get(
+            get_operation("List users")
+                .add_tag("Users")
+                .add_parameter(Parameter::query("page", Schema::integer()))
+                .add_response("200", Response::json("a page", Schema::array(Schema::string()))),
+        ),
+    )
+    .build();
+
+// GET /openapi.json and GET /api/docs (Swagger UI)
+let router = Router::new().with_auto_docs(spec);
+# let _ = router;
+```
+
+`with_auto_docs` mounts the two paths shown; to serve the UI elsewhere, call
+`generate_docs_html(&spec)` and return the HTML from your own route.
 
 ## Enabling OpenAPI
 
@@ -8,7 +37,7 @@ To enable OpenAPI support, add the `openapi` feature to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-toxi = { version = "4", features = ["full", "openapi"] }
+toxi = { version = "4", features = ["openapi"] } # also part of "full"
 ```
 
 ## Configuration
@@ -36,6 +65,7 @@ Toxi automatically inspects your `router` and `handlers` to derive the API schem
 ### Example Model
 
 ```rust,ignore
+// No schema is derived from this; toxi-openapi has no JsonSchema support.
 use toxi::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +83,7 @@ pub struct User {
 You can use the `#[api_operation]` macro to add specific metadata to your handlers:
 
 ```rust,ignore
+// toxi-openapi has no #[api_operation] macro; use get_operation() instead.
 use toxi::prelude::*;
 
 #[api_operation(
@@ -81,6 +112,7 @@ Toxi's OpenAPI integration supports various security schemes:
 ### JWT Bearer Authentication
 
 ```rust,ignore
+// Router has no api_security method and toxi-openapi no SecurityScheme type.
 router.api_security("jwt", SecurityScheme::Http {
     scheme: "bearer".to_string(),
     bearer_format: Some("JWT".to_string()),
@@ -90,6 +122,7 @@ router.api_security("jwt", SecurityScheme::Http {
 ### API Key Authentication
 
 ```rust,ignore
+// Router has no api_security method and toxi-openapi no SecurityScheme type.
 router.api_security("api_key", SecurityScheme::ApiKey {
     name: "X-API-KEY".to_string(),
     in_: "header".to_string(),
