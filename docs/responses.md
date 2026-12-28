@@ -10,8 +10,9 @@ Toxi provides several convenience methods on the `Response` type to create diffe
 
 The most common response type for APIs is JSON:
 
-```rust,ignore
+```rust
 use toxi::prelude::*;
+use serde_json::json;
 
 async fn api_handler(_req: Request) -> Result<Response> {
     let data = json!({
@@ -21,33 +22,39 @@ async fn api_handler(_req: Request) -> Result<Response> {
     
     Ok(Response::json(data))
 }
+# let _ = api_handler;
 ```
 
 ### HTML Responses
 
 For server-rendered content, you can create HTML responses:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 async fn home_page(_req: Request) -> Result<Response> {
-    Ok(Response::html("<h1>Welcome to Toxi!</h1>".to_string()))
+    Ok(Response::html("<h1>Welcome to Toxi!</h1>"))
 }
+# let _ = home_page;
 ```
 
 ### Text Responses
 
 For plain text responses:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 async fn plain_text_handler(_req: Request) -> Result<Response> {
     Ok(Response::text("This is plain text"))
 }
+# let _ = plain_text_handler;
 ```
 
 ### Empty Responses
 
 Sometimes you just need to return an empty response with a specific status:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
 async fn empty_ok(_req: Request) -> Result<Response> {
     Ok(Response::ok()) // 200 OK
 }
@@ -55,74 +62,92 @@ async fn empty_ok(_req: Request) -> Result<Response> {
 async fn no_content(_req: Request) -> Result<Response> {
     Ok(Response::no_content()) // 204 No Content
 }
+# let _ = (empty_ok, no_content);
+```
+
+`with_status` changes the status of any of these and keeps the body:
+
+```rust
+# use toxi::prelude::*;
+let accepted = Response::json(serde_json::json!({ "queued": true }))
+    .with_status(StatusCode::ACCEPTED);
+assert_eq!(accepted.status(), StatusCode::ACCEPTED);
 ```
 
 ## Using the Response Utilities
 
-While the direct methods on `Response` are preferred, you can also use the response utilities:
+The `json_response!` macro is shorthand for `Response::json(json!(...))`:
 
-```rust,ignore
-use toxi::response;
+```rust
+use toxi::prelude::*;
+use toxi::json_response;
 
 async fn alternative_json(_req: Request) -> Result<Response> {
     Ok(json_response!({ "data": "value" }))
 }
-
-async fn alternative_html(_req: Request) -> Result<Response> {
-    Ok(Response::html("<p>Alternative HTML</p>".to_string()))
-}
+# let _ = alternative_json;
 ```
 
 ## Custom Responses
 
 For more control, you can create custom responses with specific headers and status codes:
 
-```rust,ignore
-use hyper::header::{CONTENT_TYPE, LOCATION};
-use http::StatusCode;
+```rust
+# use toxi::prelude::*;
+use http::header::{CONTENT_TYPE, LOCATION};
 
 async fn custom_response(_req: Request) -> Result<Response> {
-    use http_body_util::Full;
-    use bytes::Bytes;
-    
-    let mut response = hyper::Response::builder()
+    let response = http::Response::builder()
         .status(StatusCode::CREATED)
         .header(CONTENT_TYPE, "application/json")
         .header(LOCATION, "/resources/123")
-        .body(Full::new(Bytes::from(r#"{"id": 123, "status": "created"}"#)))
+        .body(Body::from(r#"{"id": 123, "status": "created"}"#))
         .map_err(|e| Error::InternalServerError(e.to_string()))?;
-    
-    Ok(response)
+
+    Ok(Response::new(response))
 }
+# let _ = custom_response;
 ```
+
+The body is toxi's own `Body`: `Body::from` takes bytes, a `String`, a
+`&'static str` or a `Vec<u8>`, and `Body::empty()` is no body at all.
 
 ## Template Responses
 
 When using the template engine, you can render templates directly as responses:
 
-```rust,ignore
+```rust
+use std::sync::Arc;
 use toxi::prelude::*;
-use toxi_template::{TemplateContext, TemplateEngine};
+use toxi_template::{Context, TemplateEngine};
 
-async fn template_handler(
-    State(engine): State<TemplateEngine>,
-    TemplateContext(mut context): TemplateContext,
-) -> Result<Response> {
+async fn template_handler(State(engine): State<Arc<TemplateEngine>>) -> Result<Response> {
+    let mut context = Context::new();
     context.set("name", "Toxi");
-    let response = engine.render_response("index", &context)?;
-    Ok(response)
+    engine
+        .render_response("index", &context)
+        .map_err(|e| Error::InternalServerError(e.to_string()))
 }
+# let _ = template_handler;
 ```
+
+The engine goes in router state (`Arc<TemplateEngine>`), loaded once at
+startup.
 
 ## Error Responses
 
 Toxi provides various error response types that automatically map to appropriate HTTP status codes:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# fn resource_exists() -> bool { true } fn valid_input() -> bool { true }
+# fn authenticated() -> bool { true } fn authorized() -> bool { true }
+# fn conflict_exists() -> bool { false } fn validation_fails() -> bool { false }
+# fn rate_limited() -> bool { false } fn service_unavailable() -> bool { false }
 async fn error_example(_req: Request) -> Result<Response> {
     // This will return a 404 Not Found
     if !resource_exists() {
-        return Err(Error::NotFound);
+        return Err(Error::NotFound("No such resource".to_string()));
     }
     
     // This will return a 400 Bad Request
@@ -152,7 +177,7 @@ async fn error_example(_req: Request) -> Result<Response> {
     
     // This will return a 429 Too Many Requests
     if rate_limited() {
-        return Err(Error::RateLimited);
+        return Err(Error::RateLimited("Slow down".to_string()));
     }
     
     // This will return a 503 Service Unavailable
@@ -161,30 +186,28 @@ async fn error_example(_req: Request) -> Result<Response> {
     }
     
     // Success response
-    Ok(json_response!({ "status": "success" }))
+    Ok(toxi::json_response!({ "status": "success" }))
 }
+# let _ = error_example;
 ```
 
 ## Response Headers
 
-You can also add custom headers to your responses. While the direct Response methods don't expose headers directly, you can create custom responses when needed:
+Any response built with the helpers can take more headers through
+`headers_mut`:
 
-```rust,ignore
-use hyper::header::{HeaderMap, HeaderValue, CACHE_CONTROL};
+```rust
+# use toxi::prelude::*;
+use http::header::{HeaderValue, CACHE_CONTROL};
 
 async fn cached_response(_req: Request) -> Result<Response> {
-    use http_body_util::Full;
-    use bytes::Bytes;
-    
-    let mut response = hyper::Response::builder()
-        .status(http::StatusCode::OK)
-        .header(CONTENT_TYPE, "application/json")
-        .header(CACHE_CONTROL, "public, max-age=3600")
-        .body(Full::new(Bytes::from(r#"{"data": "cached"}"#)))
-        .map_err(|e| Error::InternalServerError(e.to_string()))?;
-    
+    let mut response = Response::json(serde_json::json!({ "data": "cached" }));
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
     Ok(response)
 }
+# let _ = cached_response;
 ```
 
 ## Streaming Responses
@@ -196,7 +219,9 @@ handler that sends and then waits reaches the client immediately.
 
 ### Server-sent events
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# use std::time::Duration;
 async fn progress(_req: Request) -> Result<Response> {
     let (tx, body) = Body::channel();
 
@@ -211,6 +236,7 @@ async fn progress(_req: Request) -> Result<Response> {
 
     Ok(Response::event_stream(body))
 }
+# let _ = progress;
 ```
 
 `Response::event_stream` sets `cache-control: no-cache` and
@@ -220,7 +246,12 @@ behind a default proxy delivers nothing.
 
 ### Any other stream
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# use futures::StreamExt;
+# struct Row;
+# async fn query_rows() -> impl futures::Stream<Item = std::io::Result<Row>> + Unpin { futures::stream::empty() }
+# fn to_csv_line(_r: &Row) -> String { String::new() }
 async fn export(_req: Request) -> Result<Response> {
     let (tx, body) = Body::channel();
 
@@ -240,12 +271,13 @@ async fn export(_req: Request) -> Result<Response> {
 
     Ok(Response::stream("text/csv", body))
 }
+# let _ = export;
 ```
 
 The channel is bounded. A client that stops reading stops the producer
-rather than letting the whole export queue up in memory: an abandoned 1 GB
-firehose stops after about 16 MB has been produced. `channel_with_depth`
-chooses the queue depth when the default does not suit.
+rather than letting the whole export queue up in memory: the producer waits
+once 16 chunks are queued. `channel_with_depth` chooses the queue depth when
+the default does not suit.
 
 `try_send` is the non-blocking form, and `is_closed` says whether the
 client is still there.
@@ -254,8 +286,11 @@ client is still there.
 
 When you already have a `Stream`, hand it over directly:
 
-```rust,ignore
+```rust
+# use toxi::prelude::*;
+# fn demo(rows: impl futures::Stream<Item = std::io::Result<String>> + Send + Sync + 'static) -> Result<Response> {
 Ok(Response::stream("application/x-ndjson", Body::from_stream(rows)))
+# }
 ```
 
 An `Err` item ends the body as a failure, the same way `abort` does.
@@ -284,6 +319,7 @@ The Response API in Toxi is designed to be intuitive and flexible:
 - Use `Response::json()`, `Response::html()`, and `Response::text()` for the most common response types
 - Use `Response::ok()` and `Response::no_content()` for empty responses
 - Use the template engine's `render_response()` method for server-side rendering
+- Use `with_status` and `headers_mut` to adjust a helper-built response
 - Handle errors with appropriate `Error` variants that map to correct HTTP status codes
 - Fall back to manual response construction for complex scenarios
 
