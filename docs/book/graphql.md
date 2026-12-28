@@ -15,8 +15,7 @@ Toxi router:
 Subscriptions are not served. A schema may declare a subscription root and
 its queries and mutations still work, but nothing answers a subscription.
 
-```rust,ignore
-// Needs juniper, which the docs build does not depend on.
+```rust
 use juniper::{EmptyMutation, EmptySubscription, RootNode};
 use toxi::core::Router;
 use toxi_graphql::GraphQLHandler;
