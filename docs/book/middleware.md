@@ -11,11 +11,19 @@ Middleware in Toxi is a function that sits between the server and your route han
 - Log requests and responses
 - Handle cross-cutting concerns
 
+> **Note**: Toxi middleware is a `tower::Layer` stacked with `ServiceBuilder`
+> around a `Router` (or a layer on `Router::layer` whose service implements
+> `Endpoint`). The `async fn(Request, Next)` examples in the first part of this
+> chapter are sketches of what such a layer does; they do not compile, because
+> there is no `Next` type and no `router.middleware()`. The built-in layers and
+> CORS sections at the end show the real API.
+
 ## Basic Middleware
 
 A basic middleware function has the signature `async fn(Request, Next) -> Result<Response>`:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn basic_middleware(req: Request, next: Next) -> Result<Response> {
@@ -37,6 +45,7 @@ async fn basic_middleware(req: Request, next: Next) -> Result<Response> {
 You can add middleware to specific routes:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn handler(_req: Request) -> Result<Response> {
@@ -62,6 +71,7 @@ async fn main() -> Result<()> {
 Add middleware to apply to all routes:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn global_middleware(req: Request, next: Next) -> Result<Response> {
@@ -97,6 +107,7 @@ async fn main() -> Result<()> {
 Middleware can modify both requests and responses:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn request_modifier(req: Request, next: Next) -> Result<Response> {
@@ -132,6 +143,7 @@ async fn response_modifier(req: Request, next: Next) -> Result<Response> {
 A common use case is authentication:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn auth_middleware(req: Request, next: Next) -> Result<Response> {
@@ -174,6 +186,7 @@ async fn protected_route(_req: Request) -> Result<Response> {
 A comprehensive logging middleware:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 use chrono::Utc;
 
@@ -216,6 +229,7 @@ async fn logging_middleware(req: Request, next: Next) -> Result<Response> {
 Cross-Origin Resource Sharing middleware:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn cors_middleware(req: Request, next: Next) -> Result<Response> {
@@ -250,38 +264,44 @@ fn set_cors_headers(headers: &mut http::HeaderMap) {
 
 ### Framework-Level CORS (Recommended)
 
-Toxi provides a built-in CORS implementation that integrates directly with the Router. This is simpler and doesn't require writing custom middleware:
+Toxi provides a built-in CORS implementation, set on the server. This is simpler and doesn't require writing custom middleware:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let mut app = Application::new(());
-    app.router_mut().set_cors(CorsConfig {
-        allowed_origins: vec!["http://localhost:3000".to_string()],
-        allowed_methods: vec!["GET".to_string(), "POST".to_string(), "PUT".to_string(), "DELETE".to_string()],
-        allowed_headers: vec!["Content-Type".to_string(), "Authorization".to_string()],
-        allow_credentials: true,
-        max_age: 3600,
-    });
-    
-    app.run().await;
-    // Alternative: Router::new().with_cors(...) → Server::new(router).listen(addr)
+    let mut router = Router::new();
+    router.get("/", || async { Response::text("hi") });
+
+    Server::new(router)
+        .with_cors(CorsConfig {
+            allowed_origins: vec!["http://localhost:3000".to_string()],
+            allowed_methods: vec!["GET".to_string(), "POST".to_string(), "PUT".to_string(), "DELETE".to_string()],
+            allowed_headers: vec!["Content-Type".to_string(), "Authorization".to_string()],
+            allow_credentials: true,
+            max_age: 3600,
+        })
+        .listen("127.0.0.1:3000")
+        .await
 }
 ```
 
 For development, you can use the permissive config:
 
-```rust,ignore
-let mut app = Application::new(());
-app.router_mut().set_cors(CorsConfig::permissive());
-// Alternative: Router::new().with_cors(CorsConfig::permissive())
+```rust,no_run
+# use toxi::prelude::*;
+# async fn demo(router: Router) -> Result<()> {
+Server::new(router)
+    .with_cors(CorsConfig::permissive())
+    .listen("127.0.0.1:3000")
+    .await
+# }
 ```
 
 The framework-level CORS automatically:
-- Handles OPTIONS preflight requests (returns 204 No Content)
-- Adds CORS headers to all successful responses
+- Answers OPTIONS preflight requests
+- Adds CORS headers to every response, errors included
 - Supports wildcard (`*`) or specific origins
 - Configures allowed methods, headers, credentials, and cache duration
 
@@ -290,6 +310,7 @@ The framework-level CORS automatically:
 Simple rate limiting middleware:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -364,6 +385,7 @@ async fn rate_limit_middleware(
 You can compose multiple middleware functions:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn middleware_a(req: Request, next: Next) -> Result<Response> {
@@ -422,6 +444,7 @@ async fn main() -> Result<()> {
 Middleware can catch and handle errors:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn error_handling_middleware(req: Request, next: Next) -> Result<Response> {
@@ -450,6 +473,7 @@ async fn error_handling_middleware(req: Request, next: Next) -> Result<Response>
 Apply middleware conditionally:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 
 async fn conditional_middleware(req: Request, next: Next) -> Result<Response> {
@@ -487,6 +511,7 @@ async fn main() -> Result<()> {
 Middleware can use application state:
 
 ```rust,ignore
+// Sketch: Toxi has no `Next`-style middleware function; middleware is a tower Layer.
 use toxi::prelude::*;
 use std::sync::Arc;
 
@@ -525,38 +550,64 @@ async fn main() -> Result<()> {
 
 ## Built-in Middleware
 
-Toxi provides several built-in middleware options:
+Toxi provides several built-in middleware layers in `toxi::middleware`:
+`RequestIdLayer`, `LoggerLayer`, `MetricsLayer`, `SecurityHeadersLayer`,
+`CsrfLayer`, `CompressLayer` and `CacheLayer`. Stack them with
+`ServiceBuilder`; the first `.layer()` is the outermost:
 
-```rust,ignore
+```rust,no_run
 use toxi::prelude::*;
-use toxi_middleware::{Logger, RateLimiter, Cors};
+use toxi::middleware::{CompressLayer, LoggerLayer, RequestIdLayer, SecurityHeadersLayer};
+# async fn home(_req: Request) -> Result<Response> { Ok(Response::text("Home page")) }
 
-// Logger middleware
-async fn with_logger() -> Result<()> {
-    let mut app = Application::new(());
-    
-    // Add logging middleware
-    app.router_mut().middleware(Logger::new());
-    
-    // ... add routes
-    
-    app.run().await;
-    // Alternative: Router::new() → router.middleware(...) → Server::new(router).listen(addr)
-}
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut router = Router::new();
+    router.get("/", home);
 
-// Rate limiting middleware
-async fn with_rate_limit() -> Result<()> {
-    let mut app = Application::new(());
-    
-    // Add rate limiting middleware
-    app.router_mut().middleware(RateLimiter::new(100, std::time::Duration::from_secs(60))); // 100 requests per minute
-    
-    // ... add routes
-    
-    app.run().await;
-    // Alternative: Router::new() → router.middleware(...) → Server::new(router).listen(addr)
+    let service = ServiceBuilder::new()
+        .layer(RequestIdLayer::new())                 // x-request-id in and out
+        .layer(LoggerLayer)                           // one log line per request
+        .layer(SecurityHeadersLayer::with_defaults())
+        .layer(CompressLayer::new())
+        .service(router);
+
+    Server::new(service).listen("127.0.0.1:3000").await
 }
 ```
+
+Rate limiting is a `RateLimiter` you call from a handler rather than a layer:
+
+```rust
+use std::sync::LazyLock;
+use toxi::prelude::*;
+use toxi::middleware::{RateLimitConfig, RateLimiter};
+
+// 100 requests per minute
+static LIMITER: LazyLock<RateLimiter> = LazyLock::new(|| {
+    RateLimiter::new(RateLimitConfig {
+        requests_per_minute: 100,
+        requests_per_hour: None,
+    })
+});
+
+async fn api_handler(req: Request) -> Result<Response> {
+    let client = req
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|hv| hv.to_str().ok())
+        .unwrap_or("unknown");
+
+    if !LIMITER.check(client, "api_handler").await {
+        return Err(Error::RateLimited("slow down".to_string()));
+    }
+    Ok(Response::text("ok"))
+}
+```
+
+`toxi::middleware::CorsLayer` and `CompressionLayer` (the latter behind
+`tower-http-full`) are tower-http's layers for plain `http` services; they do
+not wrap a Toxi `Router`. Use `Server::with_cors` and `CompressLayer`.
 
 ## Performance Considerations
 
@@ -576,11 +627,9 @@ async fn with_rate_limit() -> Result<()> {
 
 Middleware in Toxi is a powerful way to handle cross-cutting concerns:
 
-- Use `async fn(Request, Next) -> Result<Response>` signature
-- Apply globally with `router.middleware()` or to specific routes
+- Middleware is a `tower::Layer`, stacked with `ServiceBuilder` around the router
+- `Router::layer` takes a layer whose service implements `Endpoint`, for one router's routes
 - Modify requests before and responses after the handler
-- Handle authentication, logging, CORS, rate limiting, etc.
-- Compose multiple middleware functions
-- Consider performance and security implications
-
-Middleware provides a clean separation of concerns and keeps your route handlers focused on business logic.
+- Handle authentication, logging, CORS (`Server::with_cors`), rate limiting, etc.
+- Compose layers; the first one added is the outermost
+- Consider cost and security implications
