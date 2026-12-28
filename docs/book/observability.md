@@ -27,8 +27,7 @@ It works over both transports. An HTTP call made with `toxi::client`
 carries it, and so does a gRPC call made through `ctx.outgoing()`, which is
 why a handler that calls onward should take the context:
 
-```rust,ignore
-// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+```rust
 # use std::sync::Arc;
 # use toxi_core::grpc::{self, GrpcClient, GrpcContext};
 # #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
@@ -63,10 +62,7 @@ handler that never asks pays nothing. `ClientBuilder::no_trace_propagation`
 turns propagation off for a client that should not forward it.
 
 This is a propagation layer, not an OpenTelemetry integration: about 150
-lines and no extra dependency. Measured over 8 interleaved rounds of
-128,000 calls at 32 concurrent, 48,081 calls a second against 47,812 with
-it, inside a run-to-run spread of 40,800 to 55,300. It is not detectable in
-throughput.
+lines and no extra dependency.
 
 To export spans somewhere, read the trace id off the context and attach it
 to whatever your logging or tracing backend already uses.
