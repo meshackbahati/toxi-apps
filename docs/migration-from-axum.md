@@ -7,7 +7,7 @@
 | `axum` | `toxi` |
 | `axum::Router` | `toxi::Router` |
 | `axum::extract::*` | `toxi::extract::*` |
-| `axum::response::*` | `toxi::response::*` |
+| `axum::response::*` | `toxi::Response` and its constructors |
 | No built-in templates | `toxi::template::TemplateContext` |
 | No built-in auth | `toxi::auth` |
 | No built-in ORM | `toxi::db` ORM & `DbPool` |
@@ -16,8 +16,8 @@
 
 ## Router
 
-```rust
-// Axum
+```rust,ignore
+// Axum code, shown for comparison.
 use axum::{Router, routing::get};
 
 Router::new()
@@ -26,18 +26,26 @@ Router::new()
 ```
 
 ```rust
-// Toxi, near-identical syntax
-use toxi::Router;
+// Toxi: one method per HTTP verb, on a mutable router
+use toxi::{Path, Response, Result, Router};
 
-Router::new()
-    .get("/", handler)
-    .get("/users/:id", get_user)
+async fn handler() -> Result<Response> {
+    Ok(Response::text("home"))
+}
+
+async fn get_user(Path(id): Path<u64>) -> Result<Response> {
+    Ok(Response::text(id.to_string()))
+}
+
+let mut router = Router::new();
+router.get("/", handler);
+router.get("/users/:id", get_user);
 ```
 
 ## Extractors
 
-```rust
-// Axum
+```rust,ignore
+// Axum code, shown for comparison.
 use axum::extract::{Path, Query, Json, State};
 use std::sync::Arc;
 
@@ -52,26 +60,35 @@ async fn handler(
 ```
 
 ```rust
-// Toxi, identical extractors
-use toxi::extract::{Path, Query, Json, State};
+// Toxi: the same extractor names; the handler returns a Response
+use std::collections::HashMap;
 use std::sync::Arc;
+use toxi::extract::{Json, Path, Query, State};
+use toxi::{Response, Result};
+
+struct AppState;
+
+#[derive(serde::Deserialize)]
+struct Payload {}
 
 async fn handler(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Path(id): Path<u64>,
-    Query(params): Query<HashMap<String, String>>,
-    Json(body): Json<Payload>,
-) -> Json<Value> {
-    Json(json!({ "id": id }))
+    Query(_params): Query<HashMap<String, String>>,
+    Json(_body): Json<Payload>,
+) -> Result<Response> {
+    Ok(Response::json(serde_json::json!({ "id": id })))
 }
 ```
 
+Extractors run in the order declared, and only one may read the body. A handler takes either extractors or the raw `Request`, not both.
+
 ## State
 
-Both use `State<Arc<AppState>>`. No structural difference, just change the import path.
+Both use `State<Arc<AppState>>`. In Toxi the state is registered on the router with `router.with_state(value)`, one value per type, and `State<T>` needs `T: Clone`.
 
-```rust
-// Axum
+```rust,ignore
+// Axum code, shown for comparison.
 use axum::extract::State;
 ```
 
@@ -82,63 +99,91 @@ use toxi::extract::State;
 
 ## Middleware
 
-Both share the Tower ecosystem. Code is portable as-is.
+Toxi stacks Tower layers with `ServiceBuilder` around the router. Layers built for plain `http` services that change the response body type, such as tower-http's `CorsLayer` and `TraceLayer`, do not apply to a Toxi router; use Toxi's own layers and `Server::with_cors`.
 
-```rust
+```rust,ignore
+// Axum code, shown for comparison.
 use tower::ServiceBuilder;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
-// Works in both Axum and Toxi, identical API
-let mut app = Router::new();
-app.layer(ServiceBuilder::new()
+let app = Router::new().layer(ServiceBuilder::new()
     .layer(CorsLayer::permissive())
-    .layer(TraceLayer::new_for_http())
-    .into_inner());
+    .layer(TraceLayer::new_for_http()));
+```
+
+```rust
+// Toxi
+use toxi::{CorsConfig, Response, Result, Router, Server};
+use toxi::middleware::{LoggerLayer, RequestIdLayer, ServiceBuilder};
+
+async fn index() -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+let mut router = Router::new();
+router.get("/", index);
+
+let app = ServiceBuilder::new()
+    .layer(RequestIdLayer::new())
+    .layer(LoggerLayer) // one log line per request
+    .service(router);
+
+let server = Server::new(app).with_cors(CorsConfig::permissive());
 ```
 
 ## Templates (New in Toxi)
 
-Axum has no built-in templating. In Toxi, you get it out of the box:
+Axum has no built-in templating; you add a crate such as minijinja, tera or handlebars. Toxi ships one:
 
 ```rust
-// Axum, you needed extra crates (minijinja, tera, handlebars)
-// Toxi, built-in
-use toxi::template::TemplateContext;
+use toxi::{AnyResult, Response, State};
+use toxi::template::{Context, TemplateContext};
 
-async fn index(ctx: TemplateContext) -> String {
-    ctx.render("index.html", &[("title", "Home")])
+// router.with_state(TemplateContext::new("templates"));
+async fn index(State(templates): State<TemplateContext>) -> AnyResult<Response> {
+    let mut ctx = Context::new();
+    ctx.set("title", "Home");
+    Ok(Response::html(templates.render("index.html", &ctx)?))
 }
 ```
 
 ## Database (New in Toxi)
 
-```rust
-// Axum, manual pool setup and state management
+```rust,ignore
+// Axum code, shown for comparison.
 use sqlx::PgPool;
 
 let pool = PgPool::connect("...").await.unwrap();
 let app = Router::new().with_state(Arc::new(AppState { pool }));
 ```
 
-```rust
+```rust,no_run
 // Toxi, built-in DbPool with ORM support
 use toxi::db::DbPool;
+use toxi::{Response, Result, Router, State};
 
+async fn handler(State(_pool): State<DbPool>) -> Result<Response> {
+    Ok(Response::text("ok"))
+}
+
+# #[tokio::main]
+# async fn main() {
 let pool = DbPool::connect("sqlite://db.sqlite").await.unwrap();
-let app = Router::new()
-    .get("/", handler)
-    .with_state(pool);  // DbPool directly usable as state
+let mut router = Router::new();
+router.with_state(pool); // DbPool is Clone, so it can be the state directly
+router.get("/", handler);
+# }
 ```
 
 ## Response Types
 
 | Axum | Toxi |
 |------|------|
-| `impl IntoResponse` | `impl IntoResponse` |
-| `Json(val)` | `Json(val)` |
-| `Html(val)` | `Html(val)` |
-| `StatusCode` | `StatusCode` |
-| `(StatusCode, Json<T>)` | `(StatusCode, Json<T>)` |
+| `impl IntoResponse` | `Response`, or `Result<Response, E>` |
+| `Json(val)` | `Response::json(val)` |
+| `Html(val)` | `Response::html(val)` |
+| `StatusCode` | `Response::no_content()`, or `.with_status(StatusCode)` on any response |
+| `(StatusCode, Json<T>)` | `Response::json(val).with_status(StatusCode)` |
 | `Response` | `Response` (both built on `http::Response`) |
 
 ## What You Gain
@@ -148,13 +193,14 @@ let app = Router::new()
 | Templating | External crate | Built-in `TemplateContext` |
 | Auth / JWT | External crate | Built-in `toxi::auth` |
 | ORM / Migrations | External crate | Built-in `toxi::db` with derive macros |
-| CLI scaffolding | None | `cargo toxi new` |
-| Config (TOML) | Manual | `toxi.toml` auto-loaded |
+| CLI scaffolding | None | `toxi new` (from `toxi-cli`) |
+| Config (TOML) | Manual | `toxi.toml` read by `Config::load()` |
 
 ## Migration Steps
 
-1. Replace `axum::` imports with `toxi::` (e.g. `axum::Router` → `toxi::Router`).
-2. Change `Router::new().route("/", get(fn))` to `Router::new().get("/", fn)`.
-3. Wrap application state in `Arc` if not already done.
-4. Optionally adopt `DbPool` instead of raw sqlx pool.
-5. Add templates or auth using Toxi's built-in modules.
+1. Replace `axum::` imports with `toxi::` (e.g. `axum::Router` to `toxi::Router`).
+2. Change `Router::new().route("/", get(f))` to `router.get("/", f)` on a `let mut router = Router::new();`.
+3. Make handlers return `Response` or `Result<Response>`, using `Response::json`, `Response::html` and `.with_status`.
+4. Wrap application state in `Arc` if not already done, and register it with `router.with_state`.
+5. Optionally adopt `DbPool` instead of raw sqlx pool.
+6. Add templates or auth using Toxi's built-in modules.
