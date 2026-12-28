@@ -7,13 +7,15 @@ Main modules/exports:
 - SSE: `SseEvent`, `SseStream`, `SseConfig`
 - pub/sub: `PubSub`, `Subscriber`, `Channel`
 - event model: `Event`, `EventType`
-- websocket: `WebSocketConnection`, `WebSocketManager`, `WsMessage`, `WebSocketError`
+- websocket: `WebSocketConnection`, `WebSocketManager`, `Message`, `Subscription`, `Received`, `WebSocketError`
+
+The upgrade itself is toxi-core's `WebSocketUpgrade` (frames with the `ws` feature).
 
 ## `toxi-template`
 
 Main APIs:
 
-- `TemplateEngine`, `Context`, `Template`
+- `TemplateEngine`, `TemplateContext`, `Context`, `Template`, `TemplateError`
 - parser/renderer modules
 - filters module
 - static files: `StaticFiles`, `serve_static`, `static_handler`
@@ -25,7 +27,9 @@ Main APIs:
 - spec types: `OpenApiSpec`, `Info`, `Server`, `PathItem`, `Operation`, `Parameter`, `RequestBody`, `Response`, `Schema`, `Components`
 - builders/helpers: `OpenApiBuilder`, `get_operation`, `post_operation`
 - traits: `ToSchema`, `AutoDocs`
-- docs renderer: `generate_docs_html`
+- docs renderer: `generate_docs_html` (Swagger UI); `AutoDocs::with_auto_docs` serves `/openapi.json` and `/api/docs`
+
+The document is written in code; nothing is read from the routes.
 
 ## `toxi-graphql`
 
