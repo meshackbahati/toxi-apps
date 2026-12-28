@@ -9,12 +9,16 @@ For production environments, use environment variables for configuration:
 ```rust
 use toxi::config::Config;
 
-let config = Config::builder()
-    .env()
-    .file("config/production.json")
-    .build()
-    .unwrap();
+// toxi.toml from the current directory, then .env, then exported variables (highest wins).
+// Config::load_from("config/production.toml") reads a file you name instead.
+let config = Config::load().unwrap_or_default();
+
+if config.is_production() {
+    // an unset TOXI_ENV means production
+}
 ```
+
+`DATABASE_URL`, `PORT`, `JWT_SECRET`, `REDIS_URL` and the other standard variables override the matching `toxi.toml` values, so production settings can come entirely from the environment. Set `TOXI_SKIP_DOTENV=1` to ignore any `.env` file.
 
 Recommended production settings:
 - Set `RUST_LOG=info` for appropriate logging levels
@@ -66,13 +70,24 @@ Recommended production settings:
 
 ### Logging
 ```rust
-use toxi_middleware::LoggerLayer;
+use toxi::{Request, Response, Result, Router};
+use toxi::middleware::{LoggerLayer, RequestIdLayer, ServiceBuilder};
 
-// Structured logging with correlation IDs
-let logger = LoggerLayer::new()
-    .with_format("structured")  // JSON format
-    .with_request_id(true);     // Correlation IDs
+async fn hello(_req: Request) -> Result<Response> {
+    Ok(Response::text("hi"))
+}
+
+let mut router = Router::new();
+router.get("/", hello);
+
+// One line per request through the `log` crate, with the request id as rid=...
+let service = ServiceBuilder::new()
+    .layer(RequestIdLayer::new()) // keeps or creates x-request-id
+    .layer(LoggerLayer)
+    .service(router);
 ```
+
+`LoggerLayer` logs at `info` through the `log` crate, so install a logger (for example `env_logger`) to see it. For JSON logs, write a small layer of your own.
 
 ### Metrics
 - Monitor request rates, error rates, and latencies
@@ -93,13 +108,13 @@ Implement health check endpoints for:
 Example Dockerfile for production:
 
 ```dockerfile
-FROM rust:1.75 AS builder
+FROM rust:1.92-bookworm AS builder
 
 WORKDIR /app
 COPY . .
 RUN cargo build --release
 
-FROM debian:bullseye-slim
+FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y \
     ca-certificates \
@@ -112,9 +127,9 @@ CMD ["my-app"]
 ```
 
 ### Environment-Specific Configurations
-- Development: Enable debug logging, hot reload
+- Development: `TOXI_ENV=development` (set by `toxi dev`) for debug error detail, debug logging, hot reload
 - Staging: Mirror production environment
-- Production: Optimized for performance and security
+- Production: the default when `TOXI_ENV` is unset; error responses hide internal detail
 
 ## Scaling Strategies
 
