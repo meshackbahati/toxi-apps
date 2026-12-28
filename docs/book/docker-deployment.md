@@ -8,6 +8,8 @@ This chapter covers Docker-based development and production deployment for Toxi 
 - predictable production images
 - safe rollout and rollback using containers
 
+Both Dockerfiles assume the app reads its address from `toxi_config::Config` (as `Application::run` does), so `SERVER_HOST` and `PORT` apply. An unset `TOXI_ENV` runs as production.
+
 ## 1. Basic Dockerfile (single-stage)
 
 ```dockerfile
@@ -17,6 +19,8 @@ WORKDIR /app
 COPY . .
 RUN cargo build --release
 
+# the defaults are 127.0.0.1:3000, which is unreachable from outside the container
+ENV SERVER_HOST=0.0.0.0 PORT=8080
 EXPOSE 8080
 CMD ["./target/release/example-project"]
 ```
@@ -42,8 +46,9 @@ RUN cargo build --release
 FROM debian:bookworm-slim
 WORKDIR /app
 
+# curl is only for the health check below
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
+    ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /app/target/release/example-project /app/example-project
@@ -51,6 +56,8 @@ COPY --from=builder /app/templates /app/templates
 COPY --from=builder /app/public /app/public
 COPY --from=builder /app/toxi.toml /app/toxi.toml
 
+# toxi.toml can set these instead; the environment wins
+ENV SERVER_HOST=0.0.0.0 PORT=8080
 EXPOSE 8080
 CMD ["/app/example-project"]
 ```
