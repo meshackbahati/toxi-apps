@@ -1,6 +1,6 @@
 # Templating System
 
-Toxi includes a powerful templating engine for server-side rendering of HTML content.
+Toxi includes a templating engine for server-side rendering of HTML content.
 
 ## Overview
 
@@ -15,7 +15,7 @@ The templating system provides:
 
 ## Installation
 
-Add the template feature to your `Cargo.toml`:
+`templates` is in the default feature set; to name it explicitly:
 
 ```toml
 [dependencies]
@@ -27,37 +27,44 @@ toxi = { version = "4", features = ["templates"] }
 ### Creating a Template Engine
 
 ```rust
-use toxi::template::{TemplateEngine, Context};
+use toxi::template::{TemplateEngine, TemplateError};
 
-// Create a new template engine
-let mut engine = TemplateEngine::new();
+fn main() -> Result<(), TemplateError> {
+    // Create a new template engine
+    let mut engine = TemplateEngine::new();
 
-// Add a template from a string
-engine.add_template("hello", "<h1>Hello, {{ name }}!</h1>")?;
+    // Add a template from a string (the syntax is checked here)
+    engine.add_template("hello", "<h1>Hello, {{ name }}!</h1>")?;
+    Ok(())
+}
 ```
 
-> **Modern pattern:** Use `TemplateContext::new("templates")?.load_dir()?` to load templates from a directory instead of embedding them inline.
+> **Tip:** For a folder of template files, use `TemplateContext::new("templates")`, which loads the folder on its first render, or `engine.load_dir("templates")`.
 
 ### Rendering Templates
 
 ```rust
-use toxi::template::{TemplateEngine, Context};
+use toxi::template::{Context, TemplateEngine, TemplateError};
 
-let mut engine = TemplateEngine::new();
-engine.add_template("greeting", "<h1>Hello, {{ name }}!</h1>")?;
+fn main() -> Result<(), TemplateError> {
+    let mut engine = TemplateEngine::new();
+    engine.add_template("greeting", "<h1>Hello, {{ name }}!</h1>")?;
 
-let mut context = Context::new();
-context.set("name", "World");
+    let mut context = Context::new();
+    context.set("name", "World");
 
-let html = engine.render("greeting", &context)?;
-println!("{}", html); // Output: <h1>Hello, World!</h1>
+    let html = engine.render("greeting", &context)?;
+    assert_eq!(html, "<h1>Hello, World!</h1>");
+    Ok(())
+}
 ```
 
 ## Template Syntax
 
 ### Variables
 
-Variables are enclosed in double curly braces:
+Variables are enclosed in double curly braces, and are HTML escaped unless
+you add `| safe`:
 
 ```html
 <h1>{{ title }}</h1>
@@ -134,6 +141,7 @@ Child template (`page.html`):
 ### Setting Variables
 
 ```rust
+use toxi::prelude::*;
 use toxi::template::Context;
 
 let mut context = Context::new();
@@ -155,6 +163,8 @@ context.set("items", vec!["apple", "banana", "cherry"]);
 ### Nested Object Access
 
 ```rust
+use toxi::prelude::*;
+use toxi::template::Context;
 
 let mut context = Context::new();
 context.set("user", json!({
@@ -167,42 +177,53 @@ context.set("user", json!({
 }));
 
 // Access nested properties: user.profile.name, user.profile.settings.theme
+assert_eq!(
+    context.get("user.profile.settings.theme").and_then(|v| v.as_str()),
+    Some("dark")
+);
 ```
+
+Arrays cannot be indexed (`{{ items.0 }}` does not work); loop over them
+instead.
 
 ## Template Engine Operations
 
 ### Loading Templates from Directory
 
-```rust
-use toxi::template::TemplateEngine;
+```rust,no_run
+use toxi::template::{TemplateEngine, TemplateError};
 
-let mut engine = TemplateEngine::new();
+fn main() -> Result<(), TemplateError> {
+    let mut engine = TemplateEngine::new();
 
-// Load all templates from a directory (recursively)
-let count = engine.load_dir("templates/")?;
+    // Load all templates from a directory (recursively)
+    let count = engine.load_dir("templates/")?;
 
-println!("Loaded {} templates", count);
+    println!("Loaded {} templates", count);
+    Ok(())
+}
 ```
 
 ### Adding Multiple Templates
 
 ```rust
-use toxi::template::TemplateEngine;
+use toxi::template::{TemplateEngine, TemplateError};
 
-let mut engine = TemplateEngine::new();
+fn main() -> Result<(), TemplateError> {
+    let mut engine = TemplateEngine::new();
 
-// Add multiple templates
-engine.add_template("home", "<h1>Home Page</h1><p>{{ message }}</p>")?;
-engine.add_template("about", "<h1>About Us</h1><p>{{ content }}</p>")?;
-engine.add_template("contact", r#"
+    // Add multiple templates
+    engine.add_template("home", "<h1>Home Page</h1><p>{{ message }}</p>")?;
+    engine.add_template("about", "<h1>About Us</h1><p>{{ content }}</p>")?;
+    engine.add_template("contact", r#"
 <div class="contact-form">
     <h2>Contact {{ company.name }}</h2>
     <p>Email: {{ company.email }}</p>
 </div>
 "#)?;
+    Ok(())
+}
 ```
-
-> **Modern pattern:** Use `TemplateContext::new("templates")?.load_dir()?` to load templates from a directory instead of adding them inline.
 
 ### Checking for Templates
 
@@ -225,10 +246,11 @@ if engine.get_template("home").is_some() {
 
 ```rust
 use toxi::prelude::*;
-use toxi::template::{TemplateEngine, Context};
+use toxi::template::{Context, TemplateEngine};
 
-// Global template engine (in a real app, you'd want to store this in application state)
-static mut TEMPLATE_ENGINE: Option<TemplateEngine> = None;
+fn template_error(e: impl std::fmt::Display) -> Error {
+    Error::InternalServerError(format!("Template error: {e}"))
+}
 
 async fn home_page(_req: Request) -> Result<Response> {
     // In a real app, you'd get the template engine from application state
@@ -242,19 +264,19 @@ async fn home_page(_req: Request) -> Result<Response> {
         <p>{{ message }}</p>
     </body>
     </html>
-    "#)?;
-    
+    "#).map_err(template_error)?;
+
     let mut context = Context::new();
     context.set("title", "My Website");
     context.set("heading", "Welcome");
     context.set("message", "This is a template-rendered page");
-    
-    let html = engine.render("home", &context)?;
+
+    let html = engine.render("home", &context).map_err(template_error)?;
     Ok(Response::html(html))
 }
 ```
 
-> **Modern pattern:** For real applications, use `TemplateContext::new("templates")?.load_dir()?` to load templates from a directory, then retrieve them via `engine.get_template()`.
+> **Tip:** For real applications, build the engine once at startup (or use `TemplateContext::new("templates")`) and keep it in application state, as below.
 
 ### Template Route with State
 
@@ -263,25 +285,23 @@ use toxi::prelude::*;
 use toxi::template::{TemplateEngine, Context};
 use std::sync::Arc;
 
-#[derive(Clone)]
 struct AppState {
-    template_engine: Arc<TemplateEngine>,
+    template_engine: TemplateEngine,
 }
 
+// route: /users/:id
 async fn user_profile(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<serde_json::Value>
+    Path(user_id): Path<String>,
 ) -> Result<Response> {
-    let user_id = params["id"].as_str().unwrap_or("1");
-    
     let mut context = Context::new();
     context.set("user_id", user_id);
     context.set("user_name", "John Doe");
     context.set("email", "john@example.com");
     
     let html = state.template_engine.render("user_profile.html", &context)
-        .map_err(|e| Error::Server(format!("Template error: {}", e)))?;
-    
+        .map_err(|e| Error::InternalServerError(format!("Template error: {}", e)))?;
+
     Ok(Response::html(html))
 }
 ```
@@ -292,40 +312,53 @@ async fn user_profile(
 
 ```rust
 use toxi::prelude::*;
-use toxi::template::serve_static;
+use toxi::template::{serve_static, static_handler};
 
-// Serve static files from the "public" directory
-// This should be registered as the last route to avoid interfering with other routes
 let mut router = Router::new();
-router.get("/css/*", serve_static);   // CSS files
-router.get("/js/*", serve_static);    // JavaScript files
-router.get("/images/*", serve_static); // Image files
-router.get("/static/*", serve_static); // General static files
+
+// `serve_static` serves the "public" folder: /css/app.css is public/css/app.css
+router.get("/css/*path", serve_static);
+router.get("/js/*path", serve_static);
+
+// or any folder, building the handler once so its cache is shared
+router.get("/images/*path", static_handler("assets"));
 ```
+
+Responses carry `ETag`, `Last-Modified` and `Cache-Control`, conditional
+requests get a 304, byte ranges work, and small files are kept in memory.
 
 ### Static File Configuration
 
 ```rust
-use toxi::template::{StaticFiles, serve_static};
+use toxi::prelude::*;
+use toxi::template::static_files::{handler_for, StaticFiles};
 
-// Configure static file serving
-let static_files = StaticFiles::new("public/")
-    .with_max_age(3600)  // Cache for 1 hour
-    .with_gzip(true);    // Enable gzip compression
+// Configure static file serving: folder, and the URL prefix to strip
+let static_files = StaticFiles::new("dist/assets", Some("/assets".to_string()))
+    .with_cache_control("public, max-age=3600") // Cache for 1 hour
+    .with_precompressed();                       // send app.js.br / app.js.gz when present
+
+let mut router = Router::new();
+router.get("/assets/*path", handler_for(static_files));
 ```
+
+The default `Cache-Control` is `public, max-age=0, must-revalidate`.
 
 ## Complete Example
 
 Here's a complete example showing how to use the templating system:
 
-```rust
+```rust,no_run
 use toxi::prelude::*;
-use toxi::template::{TemplateEngine, Context};
+use toxi::template::{serve_static, Context, TemplateEngine};
 use std::sync::Arc;
 
-#[derive(Clone)]
 struct AppState {
-    template_engine: Arc<TemplateEngine>,
+    template_engine: TemplateEngine,
+}
+
+fn template_error(e: impl std::fmt::Display) -> Error {
+    Error::InternalServerError(format!("Template error: {e}"))
 }
 
 // Template for the home page
@@ -379,15 +412,12 @@ async fn home_handler(
         json!({"name": "Charlie", "role": "moderator"})
     ]);
     
-    let html = state.template_engine.render("home", &context)
-        .map_err(|e| Error::Server(format!("Template error: {}", e)))?;
-    
+    let html = state.template_engine.render("home", &context).map_err(template_error)?;
+
     Ok(Response::html(html))
 }
 
-async fn about_handler(
-    State(state): State<Arc<AppState>>
-) -> Result<Response> {
+async fn about_handler() -> Result<Response> {
     let about_template = r#"
     <!DOCTYPE html>
     <html>
@@ -402,14 +432,13 @@ async fn about_handler(
     
     // In a real app, you'd probably add this template when initializing the engine
     let mut temp_engine = TemplateEngine::new();
-    temp_engine.add_template("about", about_template)?;
-    
+    temp_engine.add_template("about", about_template).map_err(template_error)?;
+
     let mut context = Context::new();
     context.set("current_time", chrono::Utc::now().to_rfc2822());
-    
-    let html = temp_engine.render("about", &context)
-        .map_err(|e| Error::Server(format!("Template error: {}", e)))?;
-    
+
+    let html = temp_engine.render("about", &context).map_err(template_error)?;
+
     Ok(Response::html(html))
 }
 
@@ -417,34 +446,29 @@ async fn about_handler(
 async fn main() -> Result<()> {
     // Initialize template engine
     let mut template_engine = TemplateEngine::new();
-    template_engine.add_template("home", HOME_TEMPLATE)?;
-    
-    let state = Arc::new(AppState {
-        template_engine: Arc::new(template_engine),
-    });
-    
+    template_engine.add_template("home", HOME_TEMPLATE).map_err(template_error)?;
+
+    let state = Arc::new(AppState { template_engine });
+
     let mut router = Router::new();
+    router.with_state(state);
     router.get("/", home_handler);
     router.get("/about", about_handler);
-    
-    // Serve static files (should be last to avoid catching other routes)
-    router.get("/public/*", serve_static);
-    
-    let router = router.with_state(state);
-    
-    Server::new(router)
-        .listen("127.0.0.1:3000".parse().unwrap())
-        .await
+
+    // Serve files from ./public under /public/...
+    router.get("/public/*path", serve_static);
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }
 ```
 
-> **Modern pattern:** Replace inline `add_template()` calls with `TemplateContext::new("templates")?.load_dir()?` to load templates from a directory at startup.
+> **Tip:** Replace inline `add_template()` calls with `engine.load_dir("templates")` at startup, or keep a `TemplateContext::new("templates")` in state.
 
 ## Best Practices
 
 1. **Pre-load templates**: Load all templates at startup rather than on-demand
 2. **Use template inheritance**: Create base layouts to avoid repetition
-3. **Escape user content**: The template engine should auto-escape variables by default
+3. **Escape user content**: `{{ }}` escapes HTML by default; use `| safe` only for markup you produced yourself
 4. **Organize templates**: Group related templates in subdirectories
 5. **Cache compiled templates**: Store template engine in application state
 6. **Separate concerns**: Keep logic in handlers, presentation in templates
@@ -452,8 +476,8 @@ async fn main() -> Result<()> {
 
 ## Security Considerations
 
-- **Auto-escaping**: Templates should automatically escape variables to prevent XSS
+- **Auto-escaping**: `{{ }}` output is HTML escaped to prevent XSS, unless `| safe` is used
 - **Input validation**: Validate and sanitize data before passing to templates
-- **Template sandboxing**: Prevent templates from executing arbitrary code
+- **No code in templates**: The syntax has conditions, loops, filters, blocks and includes, and nothing that runs Rust code
 - **File access restrictions**: Limit template loading to designated directories
 - **Context isolation**: Prevent templates from accessing unauthorized data
