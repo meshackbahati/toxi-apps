@@ -26,13 +26,17 @@ Before migration, freeze:
 
 Use `toxi-realtime` + queue/pubsub layer to emit canonical domain events.
 
-```rust,ignore
+```rust
+use serde_json::json;
 use toxi_realtime::{Event, EventType};
 
+// channel = the legacy room name
 let event = Event::new(
     EventType::Custom("leaderboard:update".into()),
+    "ctf:42",
     json!({"eventId": 42, "delta": 15})
 );
+# assert_eq!(event.channel, "ctf:42");
 ```
 
 ## Bridge consumer pattern
