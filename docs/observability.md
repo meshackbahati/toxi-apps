@@ -28,17 +28,37 @@ carries it, and so does a gRPC call made through `ctx.outgoing()`, which is
 why a handler that calls onward should take the context:
 
 ```rust,ignore
-router.post(path, grpc::unary_ctx(move |ctx, req: Request| {
+// Needs the `grpc` feature and `prost`, which the docs build leaves off.
+# use std::sync::Arc;
+# use toxi_core::grpc::{self, GrpcClient, GrpcContext};
+# #[derive(Clone, PartialEq, prost::Message)] struct Msg { #[prost(string, tag = "1")] text: String }
+# const NEXT: &str = "/shop.Next/Call";
+# fn demo(router: &mut toxi_core::Router, path: &str, downstream: Arc<GrpcClient>) {
+router.post(path, grpc::unary_ctx(move |ctx: GrpcContext, msg: Msg| {
     let downstream = downstream.clone();
     async move {
         // traceparent and the remaining deadline both travel with this
-        downstream.unary_with(NEXT, &msg, &ctx.outgoing()).await
+        downstream.unary_with::<_, Msg>(NEXT, &msg, &ctx.outgoing()).await
     }
 }));
+# }
 ```
 
 On the HTTP side, `extract::Trace` gives a handler the context when it wants
-it. It is built on demand rather than attached to every request, so a
+it:
+
+```rust
+use toxi::extract::Trace;
+use toxi::{Response, Result};
+
+async fn handler(Trace(trace): Trace) -> Result<Response> {
+    tracing::info!(trace_id = %trace.trace_id(), "handling");
+    Ok(Response::ok())
+}
+# let _ = handler;
+```
+
+ It is built on demand rather than attached to every request, so a
 handler that never asks pays nothing. `ClientBuilder::no_trace_propagation`
 turns propagation off for a client that should not forward it.
 
@@ -62,11 +82,14 @@ Use span boundaries around handlers and service-layer operations.
 
 ## Metrics
 
-Toxi includes a high-performance, atomic-backed telemetry system for tracking application performance metrics. It captures request counters, active concurrent requests, latencies, and success/error status across all endpoints.
+Toxi keeps a small in-process metrics registry: request counts, requests in
+flight, total duration and success/error counts per path.
 
 ### Global Metrics Registry
 
-The `GLOBAL_METRICS` registry (`toxi::utils::GLOBAL_METRICS`) is a concurrent, lock-free global registry that records real-time performance statistics:
+`GLOBAL_METRICS` (`toxi::utils::GLOBAL_METRICS`) is the process-wide
+registry. The counters are atomics; the per-path map sits behind a read-write
+lock that is only taken for writing the first time a path is seen.
 
 ```rust
 use toxi::utils::GLOBAL_METRICS;
@@ -76,7 +99,7 @@ let active_requests = GLOBAL_METRICS.concurrent_requests();
 println!("Current concurrent active requests: {}", active_requests);
 
 // Get a snapshot of all route statistics
-// Returns: HashMap<String, (request_count, success_count, error_count, total_duration_ms)>
+// HashMap<String, (request_count, success_count, error_count, total_duration_ms)>
 let metrics_snapshot = GLOBAL_METRICS.get_snapshot();
 for (path, (reqs, successes, errors, duration)) in metrics_snapshot {
     let avg_latency = if reqs > 0 { duration / reqs } else { 0 };
@@ -86,22 +109,33 @@ for (path, (reqs, successes, errors, duration)) in metrics_snapshot {
 
 ### Metrics Middleware Layer
 
-To automatically track metrics for all incoming requests, register the `MetricsLayer` middleware from `toxi::middleware` in your router definition:
+To record every request, wrap the router in `MetricsLayer` from
+`toxi::middleware`:
 
 ```rust
 use toxi::core::Router;
-use toxi::middleware::MetricsLayer;
+use toxi::middleware::{MetricsLayer, ServiceBuilder};
+# use toxi::{Request, Response, Result};
+# async fn list_users(_req: Request) -> Result<Response> { Ok(Response::ok()) }
 
-let app = Router::new()
-    // Register the advanced telemetry metrics middleware
+let mut router = Router::new();
+router.get("/users", list_users);
+
+let service = ServiceBuilder::new()
     .layer(MetricsLayer)
-    .route("/users", get(list_users));
+    .service(router);
+# let _ = service;
 ```
+
+`toxi::utils::render_prometheus()` renders the registry in the Prometheus
+text format, ready to serve from a `/metrics` route.
 
 ## Practical Deployment Notes
 
-- **Metrics Performance:** The metrics registry is designed using lock-free atomic registers (`AtomicU64`) and fine-grained concurrent maps, keeping processing latency below 1 microsecond.
-- **Keep high-cardinality labels out of metric keys:** Map dynamic path parameters to templates (e.g. `/users/:id` rather than raw `/users/123`) to avoid registry key explosions.
+- **Watch metric key cardinality:** `MetricsLayer` keys on the raw request
+  path, so `/users/123` and `/users/124` are two entries. On routes with ids
+  in the path, record with your own key (the route pattern) through
+  `GLOBAL_METRICS.record_request` instead.
 - **Sample traces in high-throughput environments.**
 - **Tie request IDs across logs and traces.**
 
