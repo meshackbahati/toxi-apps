@@ -3,8 +3,6 @@
 
 use toxi::prelude::*;
 use serde::{Deserialize, Serialize};
-use http_body_util::Full;
-use bytes::Bytes;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct User {
@@ -33,8 +31,8 @@ struct Pagination {
 }
 
 // GET / - Hello world
-async fn index(_req: ToxiRequest) -> Result<ToxiResponse> {
-    Ok(hyper::Response::new(Full::new(Bytes::from(
+async fn index(_req: Request) -> Result<Response> {
+    Ok(Response::html(
         r#"
         <!DOCTYPE html>
         <html>
@@ -65,11 +63,11 @@ async fn index(_req: ToxiRequest) -> Result<ToxiResponse> {
         </body>
         </html>
         "#
-    )))
+    ))
 }
 
 // GET /users - List users with pagination
-async fn list_users(Query(params): Query<Pagination>) -> Result<ToxiResponse> {
+async fn list_users(Query(params): Query<Pagination>) -> Result<Response> {
     let page = params.page.unwrap_or(1);
     let limit = params.limit.unwrap_or(10);
     
@@ -95,12 +93,12 @@ async fn list_users(Query(params): Query<Pagination>) -> Result<ToxiResponse> {
         }
     });
 
-    Ok(response::json(response_data))
+    Ok(Response::json(response_data))
 }
 
 // GET /login - Show login form
-async fn show_login_form(_req: ToxiRequest) -> Result<ToxiResponse> {
-    Ok(hyper::Response::new(Full::new(Bytes::from(
+async fn show_login_form(_req: Request) -> Result<Response> {
+    Ok(Response::html(
         r#"
         <!DOCTYPE html>
         <html>
@@ -115,11 +113,11 @@ async fn show_login_form(_req: ToxiRequest) -> Result<ToxiResponse> {
         </body>
         </html>
         "#
-    )))
+    ))
 }
 
 // POST /login - Process login with form data
-async fn process_login(Form(login_data): Form<LoginForm>) -> Result<ToxiResponse> {
+async fn process_login(Form(login_data): Form<LoginForm>) -> Result<Response> {
     // In a real app, you'd validate credentials here
     println!("Processing login for: {}", login_data.username);
     
@@ -130,11 +128,11 @@ async fn process_login(Form(login_data): Form<LoginForm>) -> Result<ToxiResponse
         }
     });
 
-    Ok(response::json(response_data))
+    Ok(Response::json(response_data))
 }
 
 // POST /register - Process registration with form data
-async fn process_registration(Form(reg_data): Form<RegistrationForm>) -> Result<ToxiResponse> {
+async fn process_registration(Form(reg_data): Form<RegistrationForm>) -> Result<Response> {
     // In a real app, you'd create a user in the database
     println!("Processing registration for: {}", reg_data.name);
     
@@ -149,12 +147,12 @@ async fn process_registration(Form(reg_data): Form<RegistrationForm>) -> Result<
         "user": user
     });
 
-    Ok(response::json(response_data))
+    Ok(Response::json(response_data))
 }
 
 // GET /webhook - Endpoint that receives raw body
-async fn show_webhook_info(_req: ToxiRequest) -> Result<ToxiResponse> {
-    Ok(hyper::Response::new(Full::new(Bytes::from(
+async fn show_webhook_info(_req: Request) -> Result<Response> {
+    Ok(Response::html(
         r#"
         <!DOCTYPE html>
         <html>
@@ -166,11 +164,11 @@ async fn show_webhook_info(_req: ToxiRequest) -> Result<ToxiResponse> {
         </body>
         </html>
         "#
-    )))
+    ))
 }
 
 // POST /webhook - Process webhook with raw body
-async fn process_webhook(RawBody(raw_body): RawBody<String>) -> Result<ToxiResponse> {
+async fn process_webhook(RawBody(raw_body): RawBody<String>) -> Result<Response> {
     println!("Received webhook with body length: {}", raw_body.len());
     println!("Raw body: {}", raw_body);
     
@@ -180,11 +178,11 @@ async fn process_webhook(RawBody(raw_body): RawBody<String>) -> Result<ToxiRespo
         "received_at": chrono::Utc::now().to_rfc3339()
     });
 
-    Ok(response::json(response_data))
+    Ok(Response::json(response_data))
 }
 
 // GET /cookies - Show cookies
-async fn show_cookies(cookies: Cookies) -> Result<ToxiResponse> {
+async fn show_cookies(cookies: Cookies) -> Result<Response> {
     let mut cookies_list = Vec::new();
     for (name, value) in cookies.iter() {
         cookies_list.push(serde_json::json!({
@@ -199,15 +197,13 @@ async fn show_cookies(cookies: Cookies) -> Result<ToxiResponse> {
         "count": cookies_list.len()
     });
 
-    Ok(response::json(response_data))
+    Ok(Response::json(response_data))
 }
 
 // POST /set-cookie - Set a cookie
-async fn set_cookie(_req: ToxiRequest) -> Result<ToxiResponse> {
-    let mut response = hyper::Response::new(Full::new(Bytes::from(
-        "Cookie set! Visit /cookies to see it."
-    )));
-    
+async fn set_cookie(_req: Request) -> Result<Response> {
+    let mut response = Response::text("Cookie set! Visit /cookies to see it.");
+
     // Set a cookie in the response
     response.headers_mut().insert(
         "Set-Cookie",
@@ -248,7 +244,7 @@ async fn main() -> Result<()> {
 
     // Start server
     Server::new(router)
-        .listen("127.0.0.1:3000".parse().unwrap())
+        .listen("127.0.0.1:3000")
         .await?;
 
     Ok(())

@@ -21,7 +21,7 @@ async fn home(state: State<Arc<AppState>>) -> Result<Response> {
     ]);
 
     let html = state.0.templates.render("page.html", &ctx)
-        .map_err(|e| Error::Server(e.to_string()))?;
+        .map_err(|e| Error::InternalServerError(e.to_string()))?;
     Ok(Response::html(html))
 }
 
@@ -76,13 +76,13 @@ async fn template_demo(state: State<Arc<AppState>>) -> Result<Response> {
     ctx.set("items", vec!["Template loading from directory", "Layout inheritance", "Variable interpolation"]);
 
     let html = state.0.templates.render("page.html", &ctx)
-        .map_err(|e| Error::Server(e.to_string()))?;
+        .map_err(|e| Error::InternalServerError(e.to_string()))?;
     Ok(Response::html(html))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let templates = TemplateContext::new("examples/demo-app/templates");
+    let templates = Arc::new(TemplateContext::new("examples/demo-app/templates"));
     let state = Arc::new(AppState { templates });
 
     let mut router = Router::new();
@@ -103,5 +103,5 @@ async fn main() -> Result<()> {
     println!("Templates loaded from: examples/demo-app/templates/");
     println!("Using TemplateContext::new() + load_dir() pattern");
 
-    server.listen("127.0.0.1:3000".parse().unwrap()).await
+    server.listen("127.0.0.1:3000").await
 }

@@ -1,0 +1,90 @@
+[package]
+name = "docs-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Compiles every example in docs/ and every file in examples/ so a stale page fails the build"
+license = "Apache-2.0"
+
+[dependencies]
+toxi = { version = "4", features = ["full"] }
+toxi-core = "4.0"
+toxi-auth = "4.0"
+toxi-cache = "4.0"
+toxi-config = "4.0"
+toxi-db = "4.0"
+toxi-graphql = "4.0"
+toxi-macros = "4.0"
+toxi-mail = "4.0"
+toxi-middleware = "4.0"
+toxi-openapi = "4.0"
+toxi-plugin = "4.0"
+toxi-queue = "4.0"
+toxi-realtime = "4.0"
+toxi-security = "4.0"
+toxi-storage = "4.0"
+toxi-template = "4.0"
+toxi-testing = "4.0"
+toxi-utils = "4.0"
+
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+http = "1"
+http-body-util = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+tower = { version = "0.5", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[[example]]
+name = "advanced-error-handling"
+path = "../examples/advanced-error-handling.rs"
+
+[[example]]
+name = "advanced-error-handling-simple"
+path = "../examples/advanced-error-handling-simple.rs"
+
+[[example]]
+name = "api-versioning"
+path = "../examples/api-versioning.rs"
+
+[[example]]
+name = "comprehensive-demo"
+path = "../examples/comprehensive_demo.rs"
+
+[[example]]
+name = "comprehensive-responses"
+path = "../examples/comprehensive-responses.rs"
+
+[[example]]
+name = "comprehensive"
+path = "../examples/comprehensive.rs"
+
+[[example]]
+name = "demo-main"
+path = "../examples/demo_main.rs"
+
+[[example]]
+name = "enhanced-extractors"
+path = "../examples/enhanced-extractors.rs"
+
+[[example]]
+name = "full-api"
+path = "../examples/full-api.rs"
+
+[[example]]
+name = "hello-toxi"
+path = "../examples/hello_toxi.rs"
+
+[[example]]
+name = "hello-world"
+path = "../examples/hello-world.rs"
+
+[[example]]
+name = "standalone-demo"
+path = "../examples/standalone_demo.rs"

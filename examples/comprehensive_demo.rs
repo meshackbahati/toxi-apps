@@ -89,8 +89,8 @@ async fn user_profile(Path(user_id): Path<u32>) -> Result<Response> {
 
 // Example with cookies
 async fn cookie_demo(cookies: Cookies) -> Result<Response> {
-    let session_id = cookies.get("session_id").unwrap_or("no-session");
-    let theme = cookies.get("theme").unwrap_or("default");
+    let session_id = cookies.get("session_id").map(String::as_str).unwrap_or("no-session");
+    let theme = cookies.get("theme").map(String::as_str).unwrap_or("default");
     
     Ok(Response::json(serde_json::json!({
         "session_id": session_id,
@@ -134,5 +134,5 @@ async fn main() -> Result<()> {
     println!("  http://127.0.0.1:3000/users/127 - Path parameter example");
     println!("  http://127.0.0.1:3000/cookies - Cookie example (add cookies to test)");
     
-    server.listen("127.0.0.1:3000".parse().unwrap()).await
+    server.listen("127.0.0.1:3000").await
 }

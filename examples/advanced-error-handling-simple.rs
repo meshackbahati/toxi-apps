@@ -74,7 +74,7 @@ impl UserStore {
         let mut users = self.users.write().unwrap();
         
         if !users.contains_key(&id) {
-            return Err(Error::NotFound);
+            return Err(Error::NotFound("user not found".to_string()));
         }
         
         if updated_user.email != users[&id].email {
@@ -99,7 +99,7 @@ impl UserStore {
             users.remove(&id);
             Ok(())
         } else {
-            Err(Error::NotFound)
+            Err(Error::NotFound("user not found".to_string()))
         }
     }
     
@@ -112,7 +112,7 @@ impl UserStore {
             user.active = false;
             Ok(())
         } else {
-            Err(Error::NotFound)
+            Err(Error::NotFound("user not found".to_string()))
         }
     }
 }
@@ -152,7 +152,7 @@ fn validate_email(email: &str) -> Result<()> {
 
 // GET / - API info
 async fn api_info(_req: Request) -> Result<Response> {
-    Ok(response::json(serde_json::json!({
+    Ok(Response::json(serde_json::json!({
         "message": "Toxi Advanced Error Handling Demo API",
         "version": "1.0",
         "endpoints": {
@@ -170,8 +170,7 @@ async fn api_info(_req: Request) -> Result<Response> {
 // GET /users - List users with pagination and filtering
 async fn list_users(
     State(state): State<Arc<AppState>>,
-    Query(params): Query<Pagination>,
-    _req: Request
+    Query(params): Query<Pagination>
 ) -> Result<Response> {
     let users = state.user_store.get_all_users();
     
@@ -189,7 +188,7 @@ async fn list_users(
     let end = std::cmp::min(start + limit as usize, filtered_users.len());
     let paginated_users = filtered_users[start..end].to_vec();
     
-    Ok(response::json(serde_json::json!({
+    Ok(Response::json(serde_json::json!({
         "users": paginated_users,
         "pagination": {
             "page": page,
@@ -206,24 +205,22 @@ async fn list_users(
 // GET /users/:id - Get user by ID
 async fn get_user(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<serde_json::Value>,
-    _req: Request
+    Path(params): Path<serde_json::Value>
 ) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
     )?;
     
     match state.user_store.get_user(id) {
-        Some(user) => Ok(response::json(serde_json::json!(user))),
-        None => Err(Error::NotFound),
+        Some(user) => Ok(Response::json(serde_json::json!(user))),
+        None => Err(Error::NotFound("user not found".to_string())),
     }
 }
 
 // POST /users - Create a new user
 async fn create_user(
     State(state): State<Arc<AppState>>,
-    Json(payload): Json<CreateUserRequest>,
-    _req: Request
+    Json(payload): Json<CreateUserRequest>
 ) -> Result<Response> {
     // Validate input
     if payload.name.trim().is_empty() {
@@ -249,8 +246,8 @@ async fn create_user(
     
     let created_user = state.user_store.create_user(user)?;
     
-    let mut response = response::json(serde_json::json!(created_user));
-    *response.status_mut() = hyper::StatusCode::CREATED;
+    let mut response = Response::json(serde_json::json!(created_user));
+    *response.status_mut() = StatusCode::CREATED;
     Ok(response)
 }
 
@@ -258,20 +255,19 @@ async fn create_user(
 async fn update_user(
     State(state): State<Arc<AppState>>,
     Path(params): Path<serde_json::Value>,
-    Json(payload): Json<UpdateUserRequest>,
-    _req: Request
+    Json(payload): Json<UpdateUserRequest>
 ) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
     )?;
     
     let existing_user = state.user_store.get_user(id)
-        .ok_or(Error::NotFound)?;
+        .ok_or_else(|| Error::NotFound("user not found".to_string()))?;
     
     let updated_user = User {
         id,
         name: payload.name.unwrap_or(existing_user.name),
-        email: payload.email.unwrap_or(existing_user.email),
+        email: payload.email.clone().unwrap_or(existing_user.email),
         active: payload.active.unwrap_or(existing_user.active),
     };
     
@@ -290,14 +286,13 @@ async fn update_user(
     
     let updated_user = state.user_store.update_user(id, updated_user)?;
     
-    Ok(response::json(serde_json::json!(updated_user)))
+    Ok(Response::json(serde_json::json!(updated_user)))
 }
 
 // DELETE /users/:id - Delete a user
 async fn delete_user(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<serde_json::Value>,
-    _req: Request
+    Path(params): Path<serde_json::Value>
 ) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
@@ -305,7 +300,7 @@ async fn delete_user(
     
     state.user_store.delete_user(id)?;
     
-    Ok(response::json(serde_json::json!({
+    Ok(Response::json(serde_json::json!({
         "message": "User deleted successfully"
     })))
 }
@@ -313,8 +308,7 @@ async fn delete_user(
 // POST /users/:id/deactivate - Deactivate a user
 async fn deactivate_user(
     State(state): State<Arc<AppState>>,
-    Path(params): Path<serde_json::Value>,
-    _req: Request
+    Path(params): Path<serde_json::Value>
 ) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
@@ -322,18 +316,16 @@ async fn deactivate_user(
     
     state.user_store.deactivate_user(id)?;
     
-    Ok(response::json(serde_json::json!({
+    Ok(Response::json(serde_json::json!({
         "message": "User deactivated successfully"
     })))
 }
 
 // GET /validation-test - Test validation errors
-async fn validation_test(_req: Request) -> Result<Response> {
+async fn validation_test(
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Response> {
     // Simulate various validation errors
-    let query = _req.uri().query().unwrap_or("");
-    let params: std::collections::HashMap<String, String> = 
-        serde_urlencoded::from_str(query).unwrap_or_default();
-    
     if let Some(email) = params.get("email") {
         validate_email(email)?;
     }
@@ -344,7 +336,7 @@ async fn validation_test(_req: Request) -> Result<Response> {
         }
     }
     
-    Ok(response::json(serde_json::json!({
+    Ok(Response::json(serde_json::json!({
         "message": "Validation passed"
     })))
 }
@@ -363,8 +355,8 @@ async fn main() -> Result<()> {
     println!("   GET  http://localhost:3000/");
     println!("   GET  http://localhost:3000/users");
     println!("   GET  http://localhost:3000/users/1");
-    println!("   POST http://localhost:3000/users (JSON body: {\"name\":\"John\",\"email\":\"john@example.com\"})");
-    println!("   PUT  http://localhost:3000/users/1 (JSON body: {\"name\":\"Updated Name\"})");
+    println!("   POST http://localhost:3000/users (JSON body: {{\"name\":\"John\",\"email\":\"john@example.com\"}})");
+    println!("   PUT  http://localhost:3000/users/1 (JSON body: {{\"name\":\"Updated Name\"}})");
     println!("   DELETE http://localhost:3000/users/1");
     println!("   POST http://localhost:3000/users/1/deactivate");
     println!("   GET  http://localhost:3000/validation-test?email=invalid-email");
@@ -387,13 +379,10 @@ async fn main() -> Result<()> {
     router.post("/users/:id/deactivate", deactivate_user);
     router.get("/validation-test", validation_test);
 
-    // Add state to service using extension layer
-    let service = toxi_middleware::tower::ServiceBuilder::new()
-        .layer(toxi_middleware::tower_http::add_extension::AddExtensionLayer::new(app_state))
-        .service(router);
+    router.with_state(app_state);
 
-    Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
+    Server::new(router)
+        .listen("127.0.0.1:3000")
         .await?;
 
     Ok(())

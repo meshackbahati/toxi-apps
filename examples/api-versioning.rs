@@ -102,7 +102,7 @@ struct CreateUserRequest {
 async fn v1_get_user(
     State(state): State<Arc<AppState>>,
     Path(params): Path<serde_json::Value>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
     )?;
@@ -114,28 +114,28 @@ async fn v1_get_user(
                 data: user,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
-        None => Err(Error::NotFound),
+        None => Err(Error::NotFound("user not found".to_string())),
     }
 }
 
 async fn v1_list_users(
     State(state): State<Arc<AppState>>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let users = state.user_store.get_all_users();
     let response = ApiResponse {
         version: "v1".to_string(),
         data: users,
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    Ok(response::json(serde_json::json!(response)))
+    Ok(Response::json(serde_json::json!(response)))
 }
 
 async fn v1_create_user(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateUserRequest>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let user = UserV1 {
         id: 0, // Will be assigned by store
         name: payload.name,
@@ -149,8 +149,8 @@ async fn v1_create_user(
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
     
-    let mut response = response::json(serde_json::json!(response));
-    *response.status_mut() = hyper::StatusCode::CREATED;
+    let mut response = Response::json(serde_json::json!(response));
+    *response.status_mut() = StatusCode::CREATED;
     Ok(response)
 }
 
@@ -158,7 +158,7 @@ async fn v1_create_user(
 async fn v2_get_user(
     State(state): State<Arc<AppState>>,
     Path(params): Path<serde_json::Value>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let id = params["id"].as_u64().ok_or_else(|| 
         Error::BadRequest("Invalid user ID format".to_string())
     )?;
@@ -184,15 +184,15 @@ async fn v2_get_user(
                 data: v2_user,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
-        None => Err(Error::NotFound),
+        None => Err(Error::NotFound("user not found".to_string())),
     }
 }
 
 async fn v2_list_users(
     State(state): State<Arc<AppState>>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let v1_users = state.user_store.get_all_users();
     
     // Transform V1 users to V2 users
@@ -214,13 +214,13 @@ async fn v2_list_users(
         data: v2_users,
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    Ok(response::json(serde_json::json!(response)))
+    Ok(Response::json(serde_json::json!(response)))
 }
 
 async fn v2_create_user(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<CreateUserRequest>
-) -> Result<ToxiResponse> {
+) -> Result<Response> {
     let v1_user = UserV1 {
         id: 0, // Will be assigned by store
         name: payload.name,
@@ -249,28 +249,39 @@ async fn v2_create_user(
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
     
-    let mut response = response::json(serde_json::json!(response));
-    *response.status_mut() = hyper::StatusCode::CREATED;
+    let mut response = Response::json(serde_json::json!(response));
+    *response.status_mut() = StatusCode::CREATED;
     Ok(response)
+}
+
+
+// Requested version, read off the Accept header
+// (application/vnd.api+json;version=2) or the x-api-version header.
+// A handler that takes other extractors cannot also take the raw Request,
+// so anything it needs off the wire comes through an extractor like this.
+struct ApiVersion(u64);
+
+impl FromRequest for ApiVersion {
+    async fn from_request(req: &mut Request) -> Result<Self> {
+        let headers = req.headers();
+        if let Some(accept) = headers.get("accept").and_then(|hv| hv.to_str().ok()) {
+            if accept.contains("version=2") {
+                return Ok(ApiVersion(2));
+            }
+        }
+        let explicit = headers
+            .get("x-api-version")
+            .and_then(|hv| hv.to_str().ok())
+            .and_then(|s| s.parse().ok());
+        Ok(ApiVersion(explicit.unwrap_or(1)))
+    }
 }
 
 // Version-agnostic handler that determines version from headers
 async fn versioned_api_handler(
     State(state): State<Arc<AppState>>,
-    req: ToxiRequest
-) -> Result<ToxiResponse> {
-    // Determine version from Accept header (e.g., application/vnd.api+json;version=2)
-    let version = req.headers()
-        .get("accept")
-        .and_then(|hv| hv.to_str().ok())
-        .and_then(|s| {
-            if s.contains("version=2") {
-                Some(2)
-            } else {
-                Some(1) // Default to version 1
-            }
-        })
-        .unwrap_or(1);
+    ApiVersion(version): ApiVersion,
+) -> Result<Response> {
     
     match version {
         1 => {
@@ -280,7 +291,7 @@ async fn versioned_api_handler(
                 data: users,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
         2 => {
             let v1_users = state.user_store.get_all_users();
@@ -302,7 +313,7 @@ async fn versioned_api_handler(
                 data: v2_users,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
         _ => Err(Error::BadRequest("Unsupported API version".to_string())),
     }
@@ -312,19 +323,10 @@ async fn versioned_api_handler(
 async fn query_versioned_handler(
     State(state): State<Arc<AppState>>,
     Query(params): Query<serde_json::Value>,
-    req: ToxiRequest
-) -> Result<ToxiResponse> {
-    // Determine version from query parameter
-    let version = params["version"]
-        .as_u64()
-        .or_else(|| {
-            // Also check from headers as fallback
-            req.headers()
-                .get("x-api-version")
-                .and_then(|hv| hv.to_str().ok())
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or(1);
+    ApiVersion(header_version): ApiVersion,
+) -> Result<Response> {
+    // Query parameter wins, the headers are the fallback
+    let version = params["version"].as_u64().unwrap_or(header_version);
     
     match version {
         1 => {
@@ -334,7 +336,7 @@ async fn query_versioned_handler(
                 data: users,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
         2 => {
             let v1_users = state.user_store.get_all_users();
@@ -356,7 +358,7 @@ async fn query_versioned_handler(
                 data: v2_users,
                 timestamp: chrono::Utc::now().to_rfc3339(),
             };
-            Ok(response::json(serde_json::json!(response)))
+            Ok(Response::json(serde_json::json!(response)))
         },
         _ => Err(Error::BadRequest(format!("Unsupported API version: {}", version))),
     }
@@ -400,12 +402,10 @@ async fn main() -> Result<()> {
     // Query parameter versioning
     router.get("/query-versioned", query_versioned_handler);
 
-    let service = toxi_middleware::tower::ServiceBuilder::new()
-        .layer(toxi_middleware::tower_http::add_extension::AddExtensionLayer::new(app_state))
-        .service(router);
+    router.with_state(app_state);
 
-    Server::new(service)
-        .listen("127.0.0.1:3000".parse().unwrap())
+    Server::new(router)
+        .listen("127.0.0.1:3000")
         .await?;
 
     Ok(())

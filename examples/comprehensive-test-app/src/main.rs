@@ -5,6 +5,9 @@ mod realtime;
 
 use toxi::prelude::*;
 
+async fn health(_req: Request) -> Result<Response> {
+    Ok(Response::json(serde_json::json!({ "status": "ok" })))
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -28,13 +31,10 @@ async fn main() -> Result<()> {
     realtime::realtime_routes(&mut router);
     
     // Basic health check
-    router.get("/health", |_: Request| async {
-        Ok(Response::json(serde_json::json!({ "status": "ok" })))
-    });
-    
+    router.get("/health", health);
+
     // Start server
-    let addr: std::net::SocketAddr = "127.0.0.1:3000".parse().unwrap();
-    println!("Listening on http://{}", addr);
-    
-    Server::new(router).listen(addr).await
+    println!("Listening on http://127.0.0.1:3000");
+
+    Server::new(router).listen("127.0.0.1:3000").await
 }

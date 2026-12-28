@@ -4,18 +4,18 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-toxi = { path = "../../toxi", version = "4", features = ["full"] }
-toxi-core = { path = "../../toxi-core", version = "4" }
-toxi-auth = { path = "../../toxi-auth", version = "4" }
-toxi-db = { path = "../../toxi-db", version = "4" }
-toxi-queue = { path = "../../toxi-queue", version = "4" }
-toxi-realtime = { path = "../../toxi-realtime", version = "4" }
-toxi-storage = { path = "../../toxi-storage", version = "4" }
-toxi-mail = { path = "../../toxi-mail", version = "4" }
-toxi-template = { path = "../../toxi-template", version = "4" }
-toxi-middleware = { path = "../../toxi-middleware", version = "4" }
-toxi-config = { path = "../../toxi-config", version = "4" }
-toxi-cache = { path = "../../toxi-cache", version = "4" }
+toxi = { version = "4", features = ["full"] }
+toxi-core = "4"
+toxi-auth = "4"
+toxi-db = "4"
+toxi-queue = "4"
+toxi-realtime = "4"
+toxi-storage = "4"
+toxi-mail = "4"
+toxi-template = "4"
+toxi-middleware = "4"
+toxi-config = "4"
+toxi-cache = "4"
 
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }

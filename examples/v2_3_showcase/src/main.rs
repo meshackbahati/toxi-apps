@@ -41,8 +41,7 @@ async fn main() -> Result<()> {
         app_name: "Toxi 2.3 Showcase".to_string(),
     });
 
-    let mut router = Router::new()
-        .with_cors(CorsConfig::permissive());
+    let mut router = Router::new();
 
     router.with_state(state);
 
@@ -52,7 +51,8 @@ async fn main() -> Result<()> {
     println!("Toxi 2.3 showcase ready.");
 
     Server::new(router)
-        .bind("127.0.0.1:3000".parse().unwrap())
+        .with_cors(CorsConfig::permissive())
+        .bind("127.0.0.1:3000")
         .run()
         .await
 }

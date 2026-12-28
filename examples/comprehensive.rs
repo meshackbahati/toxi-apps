@@ -4,12 +4,11 @@
 use toxi_core::{Router, Server, ToxiRequest, ToxiResponse, Result as CoreResult, Path, Json};
 use toxi_middleware::{ServiceBuilder, LoggerLayer};
 use toxi_config::Config;
-use toxi_auth::{hash_password, verify_password, create_token, JwtToken, Claims};
+use toxi_auth::{hash_password, create_token};
 use toxi_cache::{Cache, MemoryCache};
-use toxi_queue::{Queue, Job, JobWrapper, Worker};
+use toxi_queue::{Queue, Worker};
+use toxi_queue::job::{Job, JobWrapper};
 use serde::{Deserialize, Serialize};
-use http_body_util::Full;
-use bytes::Bytes;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -75,7 +74,7 @@ impl Job for SendEmailJob {
         Ok(())
     }
 
-    fn name(&self) -> &'static str {
+    fn name() -> &'static str {
         "SendEmailJob"
     }
 }
@@ -101,13 +100,7 @@ async fn index(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
         }
     });
 
-    let json = serde_json::to_vec(&response)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(json)))
-        .unwrap())
+    Ok(ToxiResponse::json(&response))
 }
 
 async fn health(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
@@ -121,13 +114,7 @@ async fn health(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
         }
     });
 
-    let json = serde_json::to_vec(&health)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(json)))
-        .unwrap())
+    Ok(ToxiResponse::json(&health))
 }
 
 async fn register(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
@@ -140,7 +127,7 @@ async fn register(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
 
     // Hash password
     let password_hash = hash_password(&user_data.password)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
+        .map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
 
     let user = User {
         id: 1,
@@ -151,7 +138,7 @@ async fn register(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
 
     // Create JWT token
     let token = create_token(user.id.to_string(), "secret_key", 3600)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
+        .map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
 
     let response = AuthResponse {
         token,
@@ -162,14 +149,7 @@ async fn register(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
         },
     };
 
-    let json = serde_json::to_vec(&response)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
-
-    Ok(hyper::Response::builder()
-        .status(201)
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(json)))
-        .unwrap())
+    Ok(ToxiResponse::json(&response).with_status(http::StatusCode::CREATED))
 }
 
 async fn cache_demo(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
@@ -179,21 +159,15 @@ async fn cache_demo(_req: ToxiRequest) -> CoreResult<ToxiResponse> {
     let data = cache.remember("expensive_operation", Duration::from_secs(60), || async {
         println!("🔄 Computing expensive operation...");
         tokio::time::sleep(Duration::from_secs(1)).await;
-        Ok::<_, Box<dyn std::error::Error + Send + Sync>>("Expensive result".to_string())
-    }).await.map_err(|e| toxi_core::Error::Server(e.to_string()))?;
+        Ok("Expensive result".to_string())
+    }).await.map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
 
     let response = serde_json::json!({
         "cached_value": data,
         "message": "This was cached for 60 seconds"
     });
 
-    let json = serde_json::to_vec(&response)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(json)))
-        .unwrap())
+    Ok(ToxiResponse::json(&response))
 }
 
 // ============================================================================
@@ -228,9 +202,9 @@ async fn main() -> CoreResult<()> {
         body: "Thank you for using Toxi framework.".to_string(),
     };
     let job_wrapper = JobWrapper::new(&email_job)
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
+        .map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
     queue.enqueue(job_wrapper).await
-        .map_err(|e| toxi_core::Error::Server(e.to_string()))?;
+        .map_err(|e| toxi_core::Error::InternalServerError(e.to_string()))?;
     println!("✅ Sample job enqueued");
     println!();
 
@@ -257,9 +231,7 @@ async fn main() -> CoreResult<()> {
         .service(router);
 
     // Start server
-    let addr = format!("{}:{}", config.server.host, config.server.port)
-        .parse()
-        .unwrap();
+    let addr = format!("{}:{}", config.server.host, config.server.port);
 
     println!("📍 Server starting on http://{}", addr);
     println!();

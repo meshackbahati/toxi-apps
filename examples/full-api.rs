@@ -4,8 +4,6 @@
 use toxi_core::{Router, Server, ToxiRequest, ToxiResponse, Result, Path, Query, Json};
 use toxi_middleware::{ServiceBuilder, LoggerLayer};
 use serde::{Deserialize, Serialize};
-use http_body_util::Full;
-use bytes::Bytes;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct User {
@@ -33,7 +31,7 @@ struct UserId {
 
 // GET / - Hello world
 async fn index(_req: ToxiRequest) -> Result<ToxiResponse> {
-    Ok(hyper::Response::new(Full::new(Bytes::from("Welcome to Toxi API!"))))
+    Ok(ToxiResponse::text("Welcome to Toxi API!"))
 }
 
 // GET /users - List users with pagination
@@ -52,13 +50,7 @@ async fn list_users(req: ToxiRequest) -> Result<ToxiResponse> {
         },
     ];
 
-    let body = serde_json::to_vec(&users)
-        .map_err(|e| toxi_core::Error::Server(format!("Serialization error: {}", e)))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap())
+    Ok(ToxiResponse::json(&users))
 }
 
 // GET /users/:id - Get single user
@@ -72,13 +64,7 @@ async fn get_user(req: ToxiRequest) -> Result<ToxiResponse> {
         email: "alice@example.com".to_string(),
     };
 
-    let body = serde_json::to_vec(&user)
-        .map_err(|e| toxi_core::Error::Server(format!("Serialization error: {}", e)))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap())
+    Ok(ToxiResponse::json(&user))
 }
 
 // POST /users - Create user
@@ -91,14 +77,7 @@ async fn create_user(req: ToxiRequest) -> Result<ToxiResponse> {
         email: "charlie@example.com".to_string(),
     };
 
-    let body = serde_json::to_vec(&user)
-        .map_err(|e| toxi_core::Error::Server(format!("Serialization error: {}", e)))?;
-
-    Ok(hyper::Response::builder()
-        .status(201)
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap())
+    Ok(ToxiResponse::json(&user).with_status(http::StatusCode::CREATED))
 }
 
 // GET /health - Health check
@@ -109,13 +88,7 @@ async fn health(_req: ToxiRequest) -> Result<ToxiResponse> {
         "version": env!("CARGO_PKG_VERSION"),
     });
 
-    let body = serde_json::to_vec(&health)
-        .map_err(|e| toxi_core::Error::Server(format!("Serialization error: {}", e)))?;
-
-    Ok(hyper::Response::builder()
-        .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(body)))
-        .unwrap())
+    Ok(ToxiResponse::json(&health))
 }
 
 #[tokio::main]
@@ -146,7 +119,7 @@ async fn main() -> Result<()> {
 
     // Start server
     let server = Server::new(service);
-    server.listen("127.0.0.1:3000".parse().unwrap()).await?;
+    server.listen("127.0.0.1:3000").await?;
 
     Ok(())
 }
