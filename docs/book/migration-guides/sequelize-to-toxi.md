@@ -1,6 +1,6 @@
 # Sequelize -> Toxi ORM Cookbook
 
-This cookbook maps common Sequelize model patterns to `toxi-db` + `#[derive(Model)]`.
+This cookbook maps common Sequelize model patterns to `toxi-db` + `#[derive(Model)]`. A model needs sqlx's `FromRow` derive next to `Model`, and `sqlx` as a direct dependency.
 
 ## Model mapping
 
@@ -12,10 +12,11 @@ Sequelize:
 
 Toxi example:
 
-```rust,ignore
+```rust
+use sqlx::FromRow;
 use toxi_db::Model;
 
-#[derive(Model, Debug, Clone)]
+#[derive(Model, FromRow, Debug, Clone)]
 #[model(table = "ctf_events")]
 pub struct CtfEvent {
     pub id: i64,
@@ -29,10 +30,10 @@ pub struct CtfEvent {
 
 ## CRUD mapping
 
-- `Model.create(...)` -> `MyModel::create(&db, model).await?`
-- `Model.findByPk(id)` -> `MyModel::find_by_id(&db, id).await?`
-- `instance.save()` -> `model.save_checked(&db).await?`
-- `instance.destroy()` -> `model.delete(&db).await?`
+- `Model.create(...)` -> `model.create(&db).await?` (does not read the generated id back)
+- `Model.findByPk(id)` -> `MyModel::find(&db, id).await?` (`Option`), or `find_or_fail`
+- `instance.save()` -> `model.save_checked(&db).await?` (runs `#[validate]` rules first)
+- `instance.destroy()` -> `model.delete(&db).await?` (soft delete when the model has `deleted_at`)
 
 ## Query mapping
 
@@ -48,7 +49,7 @@ Use relation helpers in `toxi_db::relations`:
 - `HasOne`
 - `BelongsTo`
 
-Prefer eager loading helpers for N+1-sensitive paths.
+Each has an `eager_load` that fetches the related rows for a list of parents in one query; use it on N+1-sensitive paths.
 
 ## Keep raw SQL where needed
 
