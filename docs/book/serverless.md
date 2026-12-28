@@ -23,8 +23,7 @@ only cost memory you are billed for.
 
 ## One binary, both ways
 
-```rust,ignore
-// Needs the `lambda` feature, which the docs build leaves off.
+```rust,no_run
 use toxi_core::{serverless, Application, Request, Response, Result};
 use toxi_config::Config;
 # async fn hello(_req: Request) -> Result<Response> { Ok(Response::text("hi")) }
@@ -70,8 +69,7 @@ error. An HTTP caller wants a status code, and retrying a 404 helps nobody.
 
 A queue, a schedule or a bus carries no HTTP at all. Use `serve_events`:
 
-```rust,ignore
-// Needs the `lambda` feature, which the docs build leaves off.
+```rust,no_run
 # use toxi_core::serverless;
 # async fn process(_r: &serde_json::Value) -> toxi_core::Result<()> { Ok(()) }
 # async fn demo() -> toxi_core::Result<()> {
@@ -118,8 +116,7 @@ the same runtime API, so `in_lambda()` is true and the real path runs.
 ## Cold start
 
 The serverless path exists partly because the general one is wrong for a
-function: there is no accept loop to spin up and no pool to warm. A
-function built this way initialises in about 1.2 ms with a 2.24 MB resident
-footprint. Keep it that way by not pulling in features the function does
-not use: `default-features = false` plus the handful you need will cost far
-less than `full`.
+function: there is no accept loop to spin up and no pool to warm. Keep
+start-up cheap by not pulling in features the function does not use:
+`default-features = false` plus the handful you need will cost far less
+than `full`.
