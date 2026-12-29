@@ -351,6 +351,8 @@ and the measurements behind its entries.
 
 - `RealtimeError::SendError` is gone: publishing to a channel nobody is
   subscribed to is not an error. A `match` arm for it comes out.
+- `RealtimeError::ChannelNotFound` is gone too. Nothing returned it: channels
+  are created on first use. Delete arms that name it.
 - `MetricsRegistry::decrement_concurrent` returns `bool`, `false` when there
   was nothing to take away. The gauge never goes below zero, and calling it as
   a statement still works.
