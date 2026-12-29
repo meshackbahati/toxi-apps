@@ -197,10 +197,10 @@ impl<S: Endpoint> Endpoint for RequireAuth<S> {
                     req.extensions_mut().insert(CurrentUser { id: 1, role: "user".to_string() });
                     self.0.call(req)
                 } else {
-                    Box::pin(async { Err(Error::Unauthorized("Invalid token".to_string())) })
+                    Box::pin(async { Ok(unauthorized()) })
                 }
             }
-            _ => Box::pin(async { Err(Error::Unauthorized("Missing or invalid token".to_string())) }),
+            _ => Box::pin(async { Ok(unauthorized()) }),
         }
     }
 }
@@ -212,6 +212,15 @@ impl<S> tower::Layer<S> for RequireAuthLayer {
     fn layer(&self, inner: S) -> Self::Service {
         RequireAuth(inner)
     }
+}
+
+// a 401 response rather than an Err, as toxi_auth::AuthLayer answers, so
+// layers above this one still add their headers
+fn unauthorized() -> Response {
+    let mut res = Response::json(serde_json::json!({ "error": "unauthorized" }))
+        .with_status(StatusCode::UNAUTHORIZED);
+    res.headers_mut().insert("www-authenticate", http::HeaderValue::from_static("Bearer"));
+    res
 }
 
 fn validate_token(_token: &str) -> bool {

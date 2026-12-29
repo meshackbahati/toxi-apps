@@ -250,11 +250,12 @@ struct RequireAuth<S>(S);
 
 impl<S: Endpoint> Endpoint for RequireAuth<S> {
     fn call(&self, req: Request) -> Pin<Box<dyn Future<Output = Result<Response>> + Send>> {
-        // check for the auth header
+        // no header: answer 401 as a response, the way toxi_auth::AuthLayer
+        // does, so layers above still add their headers
         if req.headers().get("authorization").is_none() {
-            return Box::pin(async {
-                Err(Error::Unauthorized("Missing authorization header".to_string()))
-            });
+            let mut res = Response::text("unauthorized").with_status(StatusCode::UNAUTHORIZED);
+            res.headers_mut().insert("www-authenticate", http::HeaderValue::from_static("Bearer"));
+            return Box::pin(async move { Ok(res) });
         }
         self.0.call(req)
     }
@@ -300,13 +301,14 @@ async fn test_auth_middleware_success() {
 async fn test_auth_middleware_failure() {
     let mut server = test_router(app());
 
-    let err = server
+    let response = server
         .call(TestRequest::get("/protected").build_toxi())
         .await
-        .err()
-        .expect("the layer rejects it");
+        .expect("the layer answers");
+    let response = TestResponse::from_toxi_response(response).await;
 
-    assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+    response.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers().get("www-authenticate").unwrap(), "Bearer");
 }
 # #[tokio::main]
 # async fn main() {
