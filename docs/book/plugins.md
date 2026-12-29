@@ -226,8 +226,8 @@ assert!(manager.enable_plugin("missing").await.is_err());
 |---|---|
 | `PluginManager::new(config)` / `create_manager(config)` | An empty manager. |
 | `register_plugin(Arc<dyn Plugin>)` | Adds a plugin, switched off. Errors on a duplicate id. |
-| `enable_plugin(id).await` | Runs `on_enable`, then switches it on. Errors if `id` is unknown or `on_enable` fails. |
-| `disable_plugin(id).await` | Runs `on_disable`, then switches it off. |
+| `enable_plugin(id).await` | Runs `on_load` if it has not run, then `on_enable`, then switches it on. Does nothing if it is already on. Errors if `id` is unknown or a hook fails. |
+| `disable_plugin(id).await` | Runs `on_disable`, then switches it off. Does nothing if it is already off. |
 | `is_enabled(id)` | Whether it is registered and on. |
 | `get_plugin(id)` | `Option<&Arc<dyn Plugin>>`. |
 | `list_plugins()` | `Vec<PluginInfo>` for every plugin, with `enabled` set from the manager. |
@@ -242,21 +242,24 @@ response.
 
 ```text
 register_plugin / load_plugins_from_directory   add plugins (off)
-initialize   on_load for every registered plugin, then
+initialize   on_load for every plugin that has not had it, then
              enable_plugin (on_enable) for each id in enabled_plugins
 startup      on_startup for every enabled plugin
   ... execute_hook while the app runs ...
 shutdown     on_shutdown then on_disable for every enabled plugin,
-             switch everything off, then on_unload for every plugin
+             switch everything off, then on_unload for every loaded plugin
 ```
 
 Each of `initialize`, `startup` and `shutdown` stops at the first `Err` and
 returns it. Fail in `on_load` or `on_enable` rather than starting half set
 up.
 
-`initialize` is the only thing that runs `on_load`. If you skip it and call
-`enable_plugin` yourself (fine for compiled in plugins), `on_load` never
-runs. Plugins that were never enabled still get `on_unload` at shutdown.
+`on_load` runs once per plugin, before anything else reaches it: in
+`initialize`, or in `enable_plugin` for a plugin `initialize` has not seen.
+Calling `initialize` again after registering more plugins loads only the new
+ones. `enable_plugin` on a plugin that is already on, and `disable_plugin` on
+one that is already off, do nothing, so `on_enable` and `on_disable` run once
+per change. `shutdown` runs `on_unload` only for plugins that were loaded.
 
 `PluginConfig` is `Deserialize`, so it can come from your own config file:
 
@@ -315,14 +318,14 @@ the enabled plugins like this:
 
 | Result | What the manager does |
 |---|---|
-| `Continue` | calls the next plugin |
-| `Transform(serde_json::Value)` | calls the next plugin |
+| `Continue` | calls the next plugin, keeping any earlier `Transform` as the result |
+| `Transform(serde_json::Value)` | records it as the result and calls the next plugin; on a `Custom` hook the next plugin receives the value as `data` |
 | `Stop` | calls no more plugins and returns `Stop` |
 | `Response(String)` | returns it right away |
 | `Error(toxi::Error)` | returns it right away |
 
-`execute_hook` returns whatever the last plugin it called returned, and
-`Continue` when no plugin is enabled. It returns `Ok` even when that is
+When every plugin has been called, `execute_hook` returns the last
+`Transform`, or `Continue` if there was none or no plugin is enabled. It returns `Ok` even when that is
 `HookResult::Error`: the error is a value, so your code decides what to do
 with it.
 
@@ -368,13 +371,58 @@ assert!(before_request(&manager, "/users").await?.is_none());
 # Ok(()) }
 ```
 
-Plugins are called in no fixed order. The manager keeps them in a
-`HashMap`, so the order is neither registration order nor stable between
-runs. Every plugin gets its own copy of the original hook; a `Transform`
-value is not passed to the next plugin, and a later plugin's `Continue`
-replaces it as the result. If an answer depends on who goes first, put that
-logic in one plugin, or fire separate hooks (as the example below does with
-`PreRequest` and `PostResponse`).
+Plugins are called in registration order, and `list_plugins` reports them
+in the same order. A plugin that should see a request before the others, or
+have the last word on it, is registered first or last accordingly.
+
+A `Transform` travels down the chain. On a `Custom` hook each plugin after
+it receives the transformed value as `data`:
+
+```rust
+use std::sync::Arc;
+use toxi_plugin::{HookResult, Plugin, PluginConfig, PluginHook, PluginInfo, PluginManager};
+
+struct Double;
+struct AddOne;
+
+#[async_trait::async_trait]
+impl Plugin for Double {
+    fn info(&self) -> PluginInfo { PluginInfo::new("double", "Double", "1.0.0", "", "you") }
+    async fn hook(&self, hook: PluginHook) -> HookResult {
+        match hook {
+            PluginHook::Custom { data, .. } => HookResult::Transform((data.as_i64().unwrap() * 2).into()),
+            _ => HookResult::Continue,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Plugin for AddOne {
+    fn info(&self) -> PluginInfo { PluginInfo::new("add_one", "AddOne", "1.0.0", "", "you") }
+    async fn hook(&self, hook: PluginHook) -> HookResult {
+        match hook {
+            PluginHook::Custom { data, .. } => HookResult::Transform((data.as_i64().unwrap() + 1).into()),
+            _ => HookResult::Continue,
+        }
+    }
+}
+
+# #[tokio::main]
+# async fn main() -> toxi::Result<()> {
+let mut manager = PluginManager::new(PluginConfig::default());
+manager.register_plugin(Arc::new(Double))?;
+manager.register_plugin(Arc::new(AddOne))?;
+manager.enable_plugin("double").await?;
+manager.enable_plugin("add_one").await?;
+
+let hook = PluginHook::Custom { name: "n".into(), data: 5.into() };
+match manager.execute_hook(hook).await? {
+    // doubled first, then one added: registration order
+    HookResult::Transform(v) => assert_eq!(v, 11),
+    other => panic!("unexpected {other:?}"),
+}
+# Ok(()) }
+```
 
 ## From an HTTP handler
 
@@ -550,8 +598,10 @@ toxi_plugin::declare_plugins!(Audit, Metrics::new());
 ### Loading them
 
 `load_plugins_from_directory` opens every library in the directory,
-registers what each one declares, and returns how many plugins it
-registered (which can be more than the number of files). It only loads:
+registers what each one declares, and returns a `LoadReport`: the ids it
+registered (which can be more than the number of files) and a `LoadFailure`,
+path and error, for each library that did not load or declared an id already
+taken. A bad library does not stop the rest of the directory. It only loads:
 call `initialize` afterwards to run `on_load` and switch on the configured
 ids.
 
@@ -568,8 +618,11 @@ async fn main() -> toxi::Result<()> {
     let mut manager = PluginManager::new(config);
 
     // SAFETY: ./plugins holds libraries we built, with this toolchain
-    let count = unsafe { manager.load_plugins_from_directory(&dir) }?;
-    println!("registered {count} plugins");
+    let report = unsafe { manager.load_plugins_from_directory(&dir) }?;
+    println!("registered {:?}", report.registered);
+    for failure in &report.failures {
+        eprintln!("skipped {}: {}", failure.path.display(), failure.error);
+    }
 
     manager.initialize().await?;
     manager.startup().await?;
@@ -611,10 +664,12 @@ for entry in loaded {
 # Ok(()) }
 ```
 
-`load_from_file` and `load_from_directory` return `Vec<LoadedPlugin>`. A
-library that cannot be opened, has no declaration, fails a version check
-or declares no plugins is an error, and in `load_from_directory` one bad
-file fails the whole call. `LoadedPlugin::plugin()` borrows the plugin;
+`load_from_file` returns `Vec<LoadedPlugin>`, and a library that cannot be
+opened, has no declaration, fails a version check or declares no plugins is
+an error. `load_from_directory` returns a `DirectoryLoad`: `plugins` from
+every library that loaded, in file name order, and `failures` for the rest,
+so one bad file does not hide the good ones. `LoadedPlugin::path` gives the
+file a plugin came from. `LoadedPlugin::plugin()` borrows the plugin;
 `into_parts()` splits it into `(Arc<dyn Plugin>, Arc<Library>)`. The
 plugin's code lives in that library, so drop the library while the plugin
 is still in use and the process faults.
@@ -698,13 +753,10 @@ the library declared no plugins.
 
 - A registered plugin does nothing until it is enabled, through
   `enable_plugin` or `enabled_plugins` plus `initialize`.
-- `on_load` runs only from `initialize`.
-- Plugins see a hook in no fixed order, and the result is whatever the last
-  one returned. Do not build chains that depend on order.
+- Plugins see a hook in registration order. Register in the order the chain
+  needs.
 - `execute_hook` returns `Ok(HookResult::Error(..))`, not `Err`, when a
   plugin answers with an error. Match on it.
-- Calling `enable_plugin` on a plugin that is already on runs `on_enable`
-  again. So does listing it in `enabled_plugins` after enabling it by hand.
 - Plugins cannot add routes or middleware. Route to a handler that fires a
   hook and acts on the result.
 - Loading a library runs its code with full access to the process. The
