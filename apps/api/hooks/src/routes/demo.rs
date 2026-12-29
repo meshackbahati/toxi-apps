@@ -22,9 +22,8 @@ pub async fn demo(mut req: Request) -> Result<Response> {
         .await
         .map_err(|e| Error::InternalServerError(e.to_string()))?;
     let served = !matches!(outcome, toxi_plugin::HookResult::Stop);
-    // PostResponse goes out either way. Hook order across plugins is not
-    // fixed, so the audit listens here rather than racing maintenance on
-    // PreRequest.
+    // PostResponse goes out either way, so the audit sees requests that
+    // maintenance stopped too
     let _ = state
         .manager
         .execute_hook(toxi_plugin::PluginHook::PostResponse {
