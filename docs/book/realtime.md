@@ -386,7 +386,10 @@ assert!(matches!(err, WebSocketError::PartialSend { failed: 1 }));
 ```
 
 `broadcast` tries every connection, then reports how many failed.
-`send_to_user` returns the first `SendError` it hits.
+`send_to_user` delivers to every live connection the user has; a connection
+whose subscription is gone is removed from the manager and its rooms rather
+than stopping the send, and `UserNotConnected` comes back only when no live
+connection is left.
 
 ## Rooms
 
@@ -691,8 +694,21 @@ assert!(wire.contains("\"channel\":\"ops\""));
 ```
 
 `publish_message(channel, data)` is `publish` with an `Event::message` on
-that channel. Note that `publish` does not check that the event's own
-`channel` field matches the channel you publish it to.
+that channel. `publish` refuses an event whose own `channel` differs from
+the channel it is published to, with `RealtimeError::ChannelMismatch`;
+nothing is sent and no channel is created.
+
+```rust
+use toxi::realtime::{Event, PubSub, RealtimeError};
+
+# #[tokio::main]
+# async fn main() {
+let pubsub = PubSub::new();
+let event = Event::message("ops", serde_json::json!({}));
+let err = pubsub.publish("billing", event).await.unwrap_err();
+assert!(matches!(err, RealtimeError::ChannelMismatch { .. }));
+# }
+```
 
 A subscriber that falls behind its channel's buffer (100 events unless
 `with_capacity` said otherwise, set when the channel is created) gets
@@ -726,8 +742,6 @@ nothing else holds the channel.
   persisted. Put Redis or NATS between instances if you run more than one.
 - Call `remove_connection` when a socket task ends, or the connection stays
   registered and `broadcast` starts returning `PartialSend`.
-- `send_to_user` stops at the first of that user's connections that has no
-  subscription left, so remove dead connections promptly.
 - Authenticate before `on_upgrade_socket`; afterwards you can only close
   the socket.
 - After the first `recv`, socket sends are batched until the next `recv`.
