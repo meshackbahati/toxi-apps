@@ -449,15 +449,6 @@ impl FromRequest for ClientIp {
     }
 }
 
-// Error handler middleware (conceptual - in real app this would be a proper middleware)
-async fn handle_errors(req: Request) -> Result<Response> {
-    // This would be handled by framework in real implementation
-    // For this example, errors bubble up and are handled by the server
-    match req.uri().path() {
-        _ => Err(Error::NotFound("user not found".to_string())),
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     println!("🚀 Starting Toxi Advanced Error Handling Demo");
