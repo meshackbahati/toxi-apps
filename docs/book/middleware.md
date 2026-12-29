@@ -437,8 +437,11 @@ async fn proxy(_req: Request) -> Result<Response> {
 
 `AuthLayer::new(secret)` requires an `Authorization: Bearer` JWT on every
 request. A valid token puts its `Claims` in the request extensions (and the
-subject as an `i64`, when it parses); a missing or bad one is
-`Error::Unauthorized`.
+subject as an `i64`, when it parses). A missing or bad one gets a `401`
+response with `WWW-Authenticate: Bearer`, as a response rather than an `Err`,
+so the layers above it still add their headers. A CORS preflight (`OPTIONS`
+with `Origin` and `Access-Control-Request-Method`) passes through without a
+token.
 
 ```rust
 use toxi::prelude::*;
@@ -462,8 +465,9 @@ let service = ServiceBuilder::new()
     .service(router);
 let mut server = TestServer::new(service);
 
-let err = server.call(TestRequest::get("/me").build_toxi()).await.err().unwrap();
-assert_eq!(err.status_code(), StatusCode::UNAUTHORIZED);
+let denied = server.call(TestRequest::get("/me").build_toxi()).await.unwrap();
+assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+assert_eq!(denied.headers()["www-authenticate"], "Bearer");
 
 let token = create_token("42".to_string(), &secret, 3600).unwrap();
 let res = server
@@ -601,10 +605,11 @@ A layer for `ServiceBuilder` returns a `tower::Service<Request>` with
 `Response = Response` and `Error = toxi::Error`, and it must be `Clone`.
 
 A handler's `Err` passes back up through the layers as an `Err`, and the
-server turns it into a response only at the very end. The built-in layers
-that add headers (`RequestIdLayer`, `SecurityHeadersLayer`) only touch
-`Ok` responses, so error pages go out without them. This small layer turns
-errors into responses early, so the layers above it see a normal response:
+server turns it into a response at the end. `RequestIdLayer` and
+`SecurityHeadersLayer` render an error into that response themselves and add
+their headers to it, but a layer of your own that only looks at `Ok`
+responses misses every error. This small layer turns errors into responses
+early, so whatever sits above it sees a normal response:
 
 ```rust
 use std::future::Future;
@@ -680,7 +685,7 @@ CORS is configured on the server with `Server::with_cors(CorsConfig)`, not
 with a layer. The server adds the headers to every response, including the
 ones it renders from a handler's `Err`, and the router answers an `OPTIONS`
 request that has no handler of its own with `204 No Content`, so preflights
-work without a route.
+work without a route. `AuthLayer` lets preflights through without a token.
 
 ```rust,no_run
 use toxi::prelude::*;
@@ -721,13 +726,13 @@ let cors = CorsConfig::restrictive()
 assert_eq!(cors.allowed_origins, ["https://app.example.com"]);
 ```
 
-The server sends the **first** entry of `allowed_origins` as
-`access-control-allow-origin` on every response; it does not compare it
-with the request's `Origin`. So list exactly one origin (or `*`), and note
-that `allow_origin` on top of `permissive()` keeps sending `*`. With no
-origin at all, as in `restrictive()` left alone, no
-`access-control-allow-origin` is sent and browsers refuse cross-origin
-calls.
+Each response is matched against the request's `Origin`. A listed origin is
+sent back in `access-control-allow-origin` with `Vary: Origin`, and you can
+list as many as you need. An origin that is not listed gets no CORS headers
+and the browser refuses the response. `"*"` allows every origin and is sent
+as `*`, except with `credentials()`, where the request's own origin is sent
+back because browsers reject `*` alongside credentials. `allow_origin` with a
+specific origin removes the `"*"` that `permissive()` starts with.
 
 ## Gotchas
 
@@ -738,12 +743,9 @@ calls.
 - The built-in layers are tower services, not `Endpoint`s, so
   `Router::layer` does not accept them. `Router::layer` also wraps only
   routes registered after the call.
-- Handler errors skip header-adding layers on the way out; only CORS
-  reaches them unless you convert errors to responses inside the stack, as
-  in `CatchErrors` above.
-- `AuthLayer` around the whole router also refuses `OPTIONS` preflights
-  that carry no token. With browser clients, guard the private routes with a
-  router layer instead.
+- A layer of your own sees a handler's error as an `Err`. Convert it to a
+  response inside the stack, as `CatchErrors` does, if the layer adds
+  headers.
 - `CacheLayer` above an auth or CSRF layer would serve cached responses
   without running them. Keep it below.
 - `MetricsLayer` and `RateLimiter` key on what you give them: raw paths for

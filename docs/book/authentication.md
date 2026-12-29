@@ -129,9 +129,11 @@ async fn main() -> Result<()> {
 }
 ```
 
-Every request through that service needs a token, including a browser's
-`OPTIONS` preflight. To guard only some paths, put the public routes in a
-second router, or check the token in the handler as in the next sections.
+Every request through that service needs a token. A missing or invalid one
+gets a `401` response with `WWW-Authenticate: Bearer`; a CORS preflight
+(`OPTIONS` with `Origin` and `Access-Control-Request-Method`) passes through
+without one. To guard only some paths, put the public routes in a second
+router, or check the token in the handler as in the next sections.
 
 ## Session Authentication
 

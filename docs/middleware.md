@@ -111,7 +111,10 @@ GET /users 200 (4ms) rid=0cced0f1-cb46-4746-97e8-59aa5e4c952f
 ### CORS
 
 CORS is a server setting. `Server::with_cors` takes a `CorsConfig` and adds
-the headers to every response, errors and `OPTIONS` preflights included:
+the headers to every response, errors and `OPTIONS` preflights included. A
+request whose `Origin` is in `allowed_origins` gets that origin back with
+`Vary: Origin`; any other origin gets no CORS headers. List as many origins as
+you need:
 
 ```rust,no_run
 use toxi::prelude::*;
@@ -423,8 +426,9 @@ let service = ServiceBuilder::new()
 ## Authentication Middleware
 
 `toxi::auth::middleware::AuthLayer` (feature `auth`, on by default) checks
-`Authorization: Bearer <jwt>`, answers 401 when it is missing or invalid, and
-puts the verified `Claims` in the request extensions:
+`Authorization: Bearer <jwt>`, answers a 401 response with
+`WWW-Authenticate: Bearer` when it is missing or invalid (CORS preflights pass
+without one), and puts the verified `Claims` in the request extensions:
 
 ```rust,no_run
 use toxi::prelude::*;
