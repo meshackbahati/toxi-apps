@@ -1,0 +1,19 @@
+body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 44rem; padding: 0 1rem; color: #1d1d1f; background: #fafafa; }
+h1 { margin-bottom: .2rem; }
+section { margin: 2rem 0; }
+form { margin: .6rem 0; display: flex; gap: .6rem; flex-wrap: wrap; align-items: end; }
+input { padding: .3rem; width: 9rem; }
+button { padding: .35rem .8rem; cursor: pointer; }
+td { padding: .15rem 1.2rem .15rem 0; }
+.note, .hint { color: #666; font-size: 13px; }
+#jobs li { margin: .4rem 0; list-style: none; }
+.bar { height: 6px; background: #e3e3e3; border-radius: 3px; width: 16rem; margin-top: .2rem; }
+.bar span { display: block; height: 100%; background: #c0392b; border-radius: 3px; width: 0; transition: width .3s; }
+.done .bar span { background: #2e8b57; width: 100%; }
+.log { color: #666; font: 12px ui-monospace, monospace; }
+code { font-size: 12px; }
+@media (prefers-color-scheme: dark) {
+  body { background: #141414; color: #e6e6e6; }
+  a { color: #f08a7e; }
+  .bar { background: #333; }
+}
