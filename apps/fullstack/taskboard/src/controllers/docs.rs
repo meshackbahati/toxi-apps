@@ -4,26 +4,15 @@ use toxi::prelude::*;
 
 /// Serve the OpenAPI spec for the taskboard API.
 pub async fn openapi_spec(_req: Request) -> Result<Response> {
-    use toxi_openapi::{OpenApiBuilder, Operation, PathItem, Response as OpenApiResponse};
+    use toxi_openapi::{get_operation, OpenApiBuilder, Operation, PathItem, Response as OpenApiResponse};
 
     let mut builder =
         OpenApiBuilder::new("Taskboard API", "0.1.0").description("Tasks with auth and uploads");
 
-    let get = |summary: &str, description: &str| {
-        let mut map = std::collections::HashMap::new();
-        map.insert(
-            "200".to_string(),
-            OpenApiResponse {
-                description: description.to_string(),
-                content: None,
-            },
-        );
-        Operation {
-            summary: Some(summary.to_string()),
-            description: Some(description.to_string()),
-            responses: map,
-            ..Default::default()
-        }
+    let get = |summary: &str, description: &str| -> Operation {
+        get_operation(summary)
+            .with_description(description)
+            .add_response("200", OpenApiResponse::new(description))
     };
 
     builder = builder.path(
