@@ -505,40 +505,40 @@ mod tests {
 ```
 
 ### 15. OpenAPI Integration
-- An OpenAPI 3.1 document built in code (nothing is read from the routes)
-- Schemas for common Rust types through `ToSchema`
-- Interactive API explorer (Swagger UI)
+- An OpenAPI 3.1 document written from your routes and handler types
+- Schemas from `#[derive(JsonSchema)]`, respecting your serde attributes
+- A docs page to read and try the API
 
 ```rust
+use serde::Serialize;
+use toxi::openapi::{api, schemars, JsonSchema, OpenApiExt};
 use toxi::prelude::*;
-use toxi::openapi::{get_operation, AutoDocs, Parameter, PathItem, Response as ApiResponse, Schema};
 
-async fn get_user(Path(id): Path<u32>) -> Result<Response> {
-    Ok(toxi::json_response!({
-        "id": id,
-        "name": format!("User {}", id)
-    }))
+#[derive(Serialize, JsonSchema)]
+struct User {
+    id: u32,
+    name: String,
+}
+
+/// Get a user
+#[api(tag = "users", response(404, "no such user"))]
+async fn get_user(Path(id): Path<u32>) -> Result<Json<User>> {
+    Ok(Json(User { id, name: format!("User {}", id) }))
 }
 
 fn setup_openapi_docs() -> Router {
-    let spec = OpenApiBuilder::new("Users API", "1.0.0")
-        .path(
-            "/users/{id}",
-            PathItem::default().with_get(
-                get_operation("Get a user")
-                    .add_parameter(Parameter::path("id", Schema::integer()))
-                    .add_response("200", ApiResponse::json("the user", Schema::object(Default::default()))),
-            ),
-        )
-        .build();
-
     let mut router = Router::new();
     router.get("/users/:id", get_user);
 
-    // Serve the document at /openapi.json and Swagger UI at /api/docs
-    router.with_auto_docs(spec)
+    // The document at /openapi.json and the docs page at /api/docs
+    router
+        .openapi("/openapi.json")
+        .title("Users API")
+        .version("1.0.0")
+        .docs_ui("/api/docs");
+    router
 }
-# let _ = setup_openapi_docs();
+# fn main() { let _ = setup_openapi_docs(); }
 ```
 
 ### 16. Plugin System

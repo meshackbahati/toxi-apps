@@ -327,7 +327,11 @@ The first `.layer()` is the outermost. In the request flow, middleware executes 
 ## Custom Middleware
 
 You can create custom middleware by implementing the `Layer` and `Service`
-traits over Toxi's `Request` and `Response`:
+traits over Toxi's `Request`. A `Router` used as a service answers
+`http::Response<Body>`, `HttpResponse` in the prelude, and so do the layers
+over it. Bounding the inner service with `S::Response: IntoServiceResponse`
+and passing its future through `normalize` gives you a `Response` and an
+`Error` to work with, whatever sits underneath:
 
 ```rust,no_run
 use std::future::Future;
@@ -335,6 +339,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use toxi::prelude::*;
 use toxi::HeaderValue;
+use toxi::core::service::{into_error, normalize, BoxError, IntoServiceResponse};
 use toxi::middleware::tower::{Layer, Service};
 
 // Define your middleware service
@@ -345,15 +350,17 @@ pub struct CustomMiddleware<S> {
 
 impl<S> Service<Request> for CustomMiddleware<S>
 where
-    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S: Service<Request> + Clone + Send + 'static,
     S::Future: Send + 'static,
+    S::Response: IntoServiceResponse,
+    S::Error: Into<BoxError> + 'static,
 {
-    type Response = Response;
+    type Response = HttpResponse;
     type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        self.inner.poll_ready(cx)
+        self.inner.poll_ready(cx).map_err(into_error)
     }
 
     fn call(&mut self, mut req: Request) -> Self::Future {
@@ -365,12 +372,12 @@ where
 
         Box::pin(async move {
             // Call the next service in the chain
-            let mut response = inner.call(req).await?;
+            let mut response = normalize(inner.call(req)).await?;
 
             // Post-processing: modify response if needed
             response.headers_mut().insert("x-handled-by", HeaderValue::from_static("custom"));
 
-            Ok(response)
+            Ok(response.into_inner())
         })
     }
 }
@@ -464,6 +471,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use toxi::prelude::*;
+use toxi::core::service::{into_error, normalize, BoxError, IntoServiceResponse};
 use toxi::middleware::tower::Service;
 
 #[derive(Clone)]
@@ -474,15 +482,17 @@ pub struct ApiTokenMiddleware<S> {
 
 impl<S> Service<Request> for ApiTokenMiddleware<S>
 where
-    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S: Service<Request> + Clone + Send + 'static,
     S::Future: Send + 'static,
+    S::Response: IntoServiceResponse,
+    S::Error: Into<BoxError> + 'static,
 {
-    type Response = Response;
+    type Response = HttpResponse;
     type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        self.inner.poll_ready(cx)
+        self.inner.poll_ready(cx).map_err(into_error)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
@@ -496,7 +506,7 @@ where
         if token == Some(self.expected.as_str()) {
             let clone = self.inner.clone();
             let mut inner = std::mem::replace(&mut self.inner, clone);
-            return Box::pin(async move { inner.call(req).await });
+            return Box::pin(async move { Ok(normalize(inner.call(req)).await?.into_inner()) });
         }
 
         // Authentication failed, the server turns this into a 401
@@ -563,6 +573,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use toxi::prelude::*;
+use toxi::core::service::{into_error, normalize, BoxError, IntoServiceResponse};
 use toxi::middleware::tower::Service;
 
 #[derive(Clone)]
@@ -572,15 +583,17 @@ pub struct ErrorHandlingMiddleware<S> {
 
 impl<S> Service<Request> for ErrorHandlingMiddleware<S>
 where
-    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S: Service<Request> + Clone + Send + 'static,
     S::Future: Send + 'static,
+    S::Response: IntoServiceResponse,
+    S::Error: Into<BoxError> + 'static,
 {
-    type Response = Response;
+    type Response = HttpResponse;
     type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        self.inner.poll_ready(cx)
+        self.inner.poll_ready(cx).map_err(into_error)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
@@ -588,8 +601,8 @@ where
         let mut inner = std::mem::replace(&mut self.inner, clone);
 
         Box::pin(async move {
-            match inner.call(req).await {
-                Ok(response) => Ok(response),
+            match normalize(inner.call(req)).await {
+                Ok(response) => Ok(response.into_inner()),
                 Err(error) => {
                     // every toxi::Error knows its status
                     let status_code = error.status_code();
@@ -601,7 +614,8 @@ where
                         "error": status_code.as_str(),
                         "message": message
                     }))
-                    .with_status(status_code))
+                    .with_status(status_code)
+                    .into_inner())
                 }
             }
         })

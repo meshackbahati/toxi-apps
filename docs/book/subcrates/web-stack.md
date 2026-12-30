@@ -24,12 +24,13 @@ Main APIs:
 
 Main APIs:
 
-- spec types: `OpenApiSpec`, `Info`, `Server`, `PathItem`, `Operation`, `Parameter`, `RequestBody`, `Response`, `Schema`, `Components`
-- builders/helpers: `OpenApiBuilder`, `get_operation`, `post_operation`
-- traits: `ToSchema`, `AutoDocs`
-- docs renderer: `generate_docs_html` (Swagger UI); `AutoDocs::with_auto_docs` serves `/openapi.json` and `/api/docs`
+- from the routes: `OpenApiExt` (`router.openapi("/openapi.json")...docs_ui("/docs")`), `OpenApi::document`, the `#[api]` attribute, `JsonSchema` derive (from `schemars`)
+- describing your own types: `OperationInput`, `OperationOutput`, `DescribeCx`, `ToSchema`
+- security: `SecurityScheme`, `bearer_auth`, `api_key_auth`
+- docs page: `Ui` (RapiDoc by default, Swagger UI, Scalar)
+- by hand: `OpenApiBuilder`, `get_operation`, `post_operation`, the spec types (`OpenApiSpec`, `PathItem`, `Operation`, `Parameter`, `Schema`, `Components`), `AutoDocs::with_auto_docs`
 
-The document is written in code; nothing is read from the routes.
+The document is written from your routes and handler types; see [OpenAPI](../openapi.md).
 
 ## `toxi-graphql`
 

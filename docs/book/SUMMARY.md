@@ -41,7 +41,7 @@
 
 - [CLI Tools](./cli.md)
 - [Testing](./testing.md)
-- [OpenAPI & Swagger UI](./openapi.md)
+- [OpenAPI & API docs](./openapi.md)
 - [Plugins & Extensions](./plugins.md)
 - [Subcrate Reference Overview](./subcrates/overview.md)
 - [Core Stack Crates](./subcrates/core-stack.md)

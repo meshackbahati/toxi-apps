@@ -89,7 +89,8 @@ through B, then A. A layer may also answer on its own without calling the
 layers below it (a CSRF failure, a cache hit).
 
 You can check a stack without a socket. `toxi_testing::TestServer` calls any
-`Service<Request, Response = Response>` in process:
+`Service<Request>` whose response is a `Response` or an `http::Response`, in
+process:
 
 ```rust
 use toxi::prelude::*;
@@ -601,8 +602,12 @@ assert!(ok.is_ok());
 
 ### Around everything: a tower `Service`
 
-A layer for `ServiceBuilder` returns a `tower::Service<Request>` with
-`Response = Response` and `Error = toxi::Error`, and it must be `Clone`.
+A layer for `ServiceBuilder` returns a `tower::Service<Request>`, and it must
+be `Clone`. A `Router` used as a service answers `http::Response<Body>`
+(`HttpResponse` in the prelude), and so do the toxi layers over it. Bound the
+service you wrap with `S::Response: IntoServiceResponse` and pass its future
+through `normalize`, from `toxi::core::service`: that gives a `Response` and an
+`Error` whatever sits underneath, a router, a toxi layer or a tower-http one.
 
 A handler's `Err` passes back up through the layers as an `Err`, and the
 server turns it into a response at the end. `RequestIdLayer` and
@@ -616,6 +621,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use toxi::prelude::*;
+use toxi::core::service::{into_error, normalize, BoxError, IntoServiceResponse};
 use toxi::middleware::tower::{Layer, Service};
 use toxi::middleware::SecurityHeadersLayer;
 use toxi_testing::{TestRequest, TestServer};
@@ -625,20 +631,22 @@ struct CatchErrors<S>(S);
 
 impl<S> Service<Request> for CatchErrors<S>
 where
-    S: Service<Request, Response = Response, Error = Error> + Clone + Send + 'static,
+    S: Service<Request>,
     S::Future: Send + 'static,
+    S::Response: IntoServiceResponse,
+    S::Error: Into<BoxError> + 'static,
 {
-    type Response = Response;
+    type Response = HttpResponse;
     type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<Response>> + Send>>;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse>> + Send>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<()>> {
-        self.0.poll_ready(cx)
+        self.0.poll_ready(cx).map_err(into_error)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        let fut = self.0.call(req);
-        Box::pin(async move { Ok(fut.await.unwrap_or_else(Response::from)) })
+        let fut = normalize(self.0.call(req));
+        Box::pin(async move { Ok(fut.await.unwrap_or_else(Response::from).into_inner()) })
     }
 }
 
