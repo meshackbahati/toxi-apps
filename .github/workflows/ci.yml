@@ -8,6 +8,18 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      HOPPER_TEST_DB: postgres://ci:ci@localhost:5432/ci
+      BW_TEST_DB: postgres://ci:ci@localhost:5432/ci
     steps:
       - uses: actions/checkout@v5
       - uses: moonrepo/setup-rust@v1
@@ -21,6 +33,37 @@ jobs:
         run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo test) || exit 1; done
       - name: Check example crates
         run: for ex in examples/*/; do echo "== $ex"; (cd $ex && cargo check --all-targets) || exit 1; done
+
+  # hopper and boardwalk against the published crates, no git patch.
+  crates-io:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [apps/api/hopper, apps/fullstack/boardwalk]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      HOPPER_TEST_DB: postgres://ci:ci@localhost:5432/ci
+      BW_TEST_DB: postgres://ci:ci@localhost:5432/ci
+    steps:
+      - uses: actions/checkout@v5
+      - uses: moonrepo/setup-rust@v1
+        with:
+          channel: stable
+      - name: Test against crates.io
+        working-directory: ${{ matrix.app }}
+        run: cargo test --locked
+      - name: Build with every listener
+        if: matrix.app == 'apps/fullstack/boardwalk'
+        working-directory: ${{ matrix.app }}
+        run: cargo check --locked --features http3
 
   # Every ```rust fence under docs/ is a doctest of docs-check, and every
   # loose file in examples/ is one of its examples. A page that stops
@@ -74,6 +117,10 @@ jobs:
             dir: apps/api/shortlink
           - app: echo
             dir: apps/serverless/echo
+          - app: hopper
+            dir: apps/api/hopper
+          - app: boardwalk
+            dir: apps/fullstack/boardwalk
     steps:
       - uses: actions/checkout@v5
       # Until 4.0 is published the image needs the same git patch. The
