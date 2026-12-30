@@ -56,6 +56,15 @@ tokio = { version = "1", features = ["full"] }
   authentication, database, middleware, deployment, migrations.
 - [`examples/`](examples): single-file code samples.
 
+## Install the CLI
+
+```bash
+curl -fsSL https://rust-toxi.dev/cli.sh | sh
+```
+
+`TOXI_VERSION=4.0.0` pins a version and `TOXI_INSTALL_DIR` picks the
+directory. Or build it with `cargo install toxi-cli`. The binary is `toxi`.
+
 ## Run an app
 
 ```bash
