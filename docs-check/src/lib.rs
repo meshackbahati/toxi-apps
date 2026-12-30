@@ -22,6 +22,12 @@ pub mod page_book_summary {}
 #[doc = include_str!("../../docs/book/appendix.md")]
 pub mod page_book_appendix {}
 
+#[doc = include_str!("../../docs/book/apps/boardwalk.md")]
+pub mod page_book_apps_boardwalk {}
+
+#[doc = include_str!("../../docs/book/apps/hopper.md")]
+pub mod page_book_apps_hopper {}
+
 #[doc = include_str!("../../docs/book/architecture.md")]
 pub mod page_book_architecture {}
 

@@ -52,6 +52,11 @@
 - [Subcrate API Map](./subcrates/api-map.md)
 - [Toxi Complete Handbook](./toxi-complete-handbook.md)
 
+# Example Apps
+
+- [Hopper: background jobs](./apps/hopper.md)
+- [Boardwalk: a live note board](./apps/boardwalk.md)
+
 # Deployment
 - [Upgrading to 4.0](./upgrading-to-4.md)
 - [Migration and Adoption](./migration-adoption.md)
