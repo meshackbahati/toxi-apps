@@ -4,6 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Run by hand to try the apps and pages against the framework's main
+  # branches instead of crates.io.
+  workflow_dispatch:
+    inputs:
+      framework_main:
+        description: Take the toxi crates from git main
+        type: boolean
+        default: false
 
 jobs:
   test:
@@ -26,6 +34,7 @@ jobs:
         with:
           channel: stable
       - name: Take the framework crates from git
+        if: inputs.framework_main
         run: sh .github/patch-crates.sh
       - name: Check apps
         run: for app in apps/*/*/; do echo "== $app"; (cd $app && cargo check --all-targets) || exit 1; done
@@ -76,6 +85,7 @@ jobs:
         with:
           channel: stable
       - name: Take the framework crates from git
+        if: inputs.framework_main
         run: sh .github/patch-crates.sh
       - name: Every page is wired in
         run: docs-check/gen-lib.sh && git diff --exit-code docs-check/src/lib.rs
@@ -123,9 +133,9 @@ jobs:
             dir: apps/fullstack/boardwalk
     steps:
       - uses: actions/checkout@v5
-      # Until 4.0 is published the image needs the same git patch. The
-      # Dockerfiles stay as a reader would use them; only CI adds the line.
+      # Only when asked for: the Dockerfiles stay as a reader would use them.
       - name: Take the framework crates from git
+        if: inputs.framework_main
         run: |
           sh .github/patch-crates.sh
           cp -r .cargo ${{ matrix.dir }}/

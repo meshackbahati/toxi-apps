@@ -1,6 +1,7 @@
 #!/bin/sh
-# 4.0 is not on crates.io yet, so every app and the docs check take the
-# framework crates from git. One config at the repo root covers all of them.
+# Point every app and the docs check at the framework's git main instead of
+# crates.io, to try unreleased changes. One config at the repo root covers
+# all of them; delete .cargo/config.toml to go back.
 set -e
 mkdir -p .cargo
 {

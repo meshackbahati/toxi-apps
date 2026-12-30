@@ -63,16 +63,9 @@ cd apps/fullstack/taskboard
 cargo run
 ```
 
-The 4 series is not on crates.io yet, so until it is, point the toxi
-dependencies at the repositories. A `.cargo/config.toml` beside the app's
-manifest does it without touching the manifest itself:
+Every app depends on the published `toxi` crates from crates.io.
 
-```toml
-[patch.crates-io]
-toxi = { git = "https://github.com/toxi-rs/toxi", branch = "main" }
-toxi-core = { git = "https://github.com/toxi-rs/toxi-core", branch = "main" }
-toxi-config = { git = "https://github.com/toxi-rs/toxi-config", branch = "main" }
-```
-
-Add a line for every other `toxi-*` the app depends on. Once 4.0.0 is
-published the file comes out and `cargo run` is the whole story again.
+To try an app against the framework's unreleased main branches instead,
+run `sh .github/patch-crates.sh` from the repo root. It writes a
+`.cargo/config.toml` that patches every `toxi-*` crate to git; delete the
+file to go back to crates.io.

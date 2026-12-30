@@ -35,9 +35,6 @@ crate.
 git clone https://github.com/meshackbahati/toxi-apps.git
 cd toxi-apps
 
-# 4.0 is not on crates.io yet, so point the crates at git first
-sh .github/patch-crates.sh
-
 # run one app
 cd apps/fullstack/taskboard && cargo run
 ```
