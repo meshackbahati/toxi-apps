@@ -1,0 +1,27 @@
+[package]
+name = "boardwalk"
+version = "0.1.0"
+edition = "2021"
+authors = ["Meshack Bahati Ouma <bahatikylemeshack@gmail.com>"]
+description = "A shared sticky-note board on Toxi: accounts, REST, WebSocket, uploads"
+license = "Apache-2.0"
+
+[dependencies]
+toxi = { version = "4", features = ["database", "auth", "templates", "realtime", "security", "ws", "multipart"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures-util = "0.3"
+hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+
+[features]
+# HTTP/3 over QUIC on its own port, next to the TCP listeners
+http3 = ["toxi/http3"]
+
+[dev-dependencies]
+toxi-testing = "4"

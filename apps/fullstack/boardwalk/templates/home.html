@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Boards</h1>
+<ul class="boards">
+{% for board in boards %}
+  <li><a href="/board/{{ board.id }}">{{ board.name }}</a></li>
+{% endfor %}
+</ul>
+{% if signed_in %}
+<form id="newboard">
+  <input name="name" placeholder="new board" maxlength="60" required>
+  <button>create</button>
+</form>
+{% else %}
+<h2>Sign in</h2>
+<form id="signin">
+  <input name="username" placeholder="name (a-z, 0-9, _ -)" autocomplete="username" required>
+  <input name="password" type="password" placeholder="password, 8 or more" autocomplete="current-password" required>
+  <button type="submit">sign in</button>
+  <button type="button" id="register">register</button>
+</form>
+{% endif %}
+<p class="error" id="error"></p>
+{% endblock %}

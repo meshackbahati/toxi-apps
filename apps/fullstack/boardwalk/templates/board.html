@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ title }}</h1>
+<div id="board" data-board="{{ board_id }}"></div>
+<ul class="notes" id="notes">
+{% for note in notes %}
+  <li data-id="{{ note.id }}" data-author="{{ note.author }}"><b>{{ note.author }}</b> <span>{{ note.body }}</span></li>
+{% endfor %}
+</ul>
+{% if signed_in %}
+<form id="newnote">
+  <input name="body" placeholder="write a note" maxlength="500" required>
+  <button>post</button>
+</form>
+<form id="upload" enctype="multipart/form-data">
+  <input type="file" name="file" accept="image/png,image/jpeg,image/gif,image/webp" required>
+  <button>upload an image</button>
+</form>
+{% else %}
+<p><a href="/">Sign in</a> to post. The board updates live either way.</p>
+{% endif %}
+<p class="error" id="error"></p>
+<div class="files" id="files"></div>
+<details><summary>WebSocket log</summary><pre id="live"></pre></details>
+{% endblock %}

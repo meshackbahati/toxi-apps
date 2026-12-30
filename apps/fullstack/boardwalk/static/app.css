@@ -1,0 +1,16 @@
+:root { color-scheme: light dark; }
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 48rem; padding: 1rem; }
+header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #8884; padding-bottom: .5rem; }
+.brand { font-weight: 700; text-decoration: none; }
+.who { opacity: .8; }
+.demo { font-size: 13px; opacity: .75; }
+.notes { list-style: none; padding: 0; }
+.notes li { border-bottom: 1px solid #8882; padding: .35rem 0; }
+.notes li button { float: right; font-size: 12px; }
+form { display: flex; gap: .5rem; margin: .75rem 0; flex-wrap: wrap; }
+input { flex: 1; padding: .4rem; min-width: 10rem; }
+.error { color: #c0392b; min-height: 1.2em; }
+.files { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+.files img { max-width: 10rem; max-height: 10rem; border-radius: 4px; }
+pre { background: #8881; padding: .5rem; max-height: 12rem; overflow: auto; }
+footer { margin-top: 2rem; font-size: 13px; opacity: .7; }

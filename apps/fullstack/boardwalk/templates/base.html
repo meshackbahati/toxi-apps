@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body data-user="{{ username }}">
+<header>
+  <a href="/" class="brand">Boardwalk</a>
+  {% if signed_in %}<span class="who">{{ username }} <button id="signout" type="button">sign out</button></span>{% else %}<span class="who">not signed in</span>{% endif %}
+</header>
+{% if demo %}<p class="demo">Public demo. Everything here is wiped every night at 03:00 UTC. Do not post anything private.</p>{% endif %}
+<main>
+{% block content %}{% endblock %}
+</main>
+<footer><a href="https://github.com/meshackbahati/toxi-apps/tree/main/apps/fullstack/boardwalk">source</a> &middot; built on <a href="https://rust-toxi.dev">Toxi</a></footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
