@@ -67,8 +67,8 @@ assert_eq!(res.status(), StatusCode::FOUND);
 
 `Server::listen` and `Server::bind` take anything that names an address: a
 string, a port, a tuple or a `SocketAddr`. A string goes straight in, and the
-`"..".parse().unwrap()` that used to sit there no longer compiles, because
-there is nothing left to tell `parse` which type to produce.
+3.x `"..".parse().unwrap()` no longer compiles, because nothing tells
+`parse` which type to produce. Pass the string.
 
 ```rust,no_run
 # use toxi::prelude::*;
@@ -85,8 +85,7 @@ Server::new(router)
 # }
 ```
 
-CORS lives on the server, as above. `Router::with_cors` is gone; it set a
-field nothing read. On `Server` and `SecureServer` the headers also reach error
+CORS lives on the server, as above. `Router::with_cors` is gone. On `Server` and `SecureServer` the headers also reach error
 responses.
 
 CORS now matches the request's `Origin` against `allowed_origins`: a listed
@@ -359,9 +358,9 @@ and the measurements behind its entries.
 
 - `CacheStats` carries an `evictions` count, so a value built field by field
   needs the extra field.
-- toxi-testing no longer depends on toxi-db, so a test build stops compiling the
-  Postgres, MySQL and SQLite drivers it never used.
+- toxi-testing no longer depends on toxi-db, so a test build does not compile the
+  Postgres, MySQL and SQLite drivers.
 - `AuthLayer`, `SessionLayer`, `RequestIdLayer` and `SecurityHeadersLayer` turn
   an error from below into a response, so error responses carry the request
   id, the security headers and a refreshed session cookie. A layer above them
-  sees a 401 or 5xx response where it used to see an `Err`.
+  sees a 401 or 5xx response instead of an `Err`.
