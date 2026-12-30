@@ -7,11 +7,17 @@
 //! `gen-lib.sh` writes this file. Do not edit it by hand.
 #![allow(rustdoc::broken_intra_doc_links, rustdoc::bare_urls, rustdoc::invalid_html_tags)]
 
+#[doc = include_str!("../../docs/README.md")]
+pub mod page_readme {}
+
 #[doc = include_str!("../../docs/api.md")]
 pub mod page_api {}
 
 #[doc = include_str!("../../docs/authentication.md")]
 pub mod page_authentication {}
+
+#[doc = include_str!("../../docs/book/SUMMARY.md")]
+pub mod page_book_summary {}
 
 #[doc = include_str!("../../docs/book/appendix.md")]
 pub mod page_book_appendix {}
@@ -73,9 +79,6 @@ pub mod page_book_jobs {}
 #[doc = include_str!("../../docs/book/middleware.md")]
 pub mod page_book_middleware {}
 
-#[doc = include_str!("../../docs/book/migration_2_2_to_2_3.md")]
-pub mod page_book_migration_2_2_to_2_3 {}
-
 #[doc = include_str!("../../docs/book/migration-adoption.md")]
 pub mod page_book_migration_adoption {}
 
@@ -93,6 +96,9 @@ pub mod page_book_migration_guides_sequelize_to_toxi {}
 
 #[doc = include_str!("../../docs/book/migration-guides/socketio-bridge.md")]
 pub mod page_book_migration_guides_socketio_bridge {}
+
+#[doc = include_str!("../../docs/book/migration_2_2_to_2_3.md")]
+pub mod page_book_migration_2_2_to_2_3 {}
 
 #[doc = include_str!("../../docs/book/observability.md")]
 pub mod page_book_observability {}
@@ -154,9 +160,6 @@ pub mod page_book_subcrates_tooling {}
 #[doc = include_str!("../../docs/book/subcrates/web-stack.md")]
 pub mod page_book_subcrates_web_stack {}
 
-#[doc = include_str!("../../docs/book/SUMMARY.md")]
-pub mod page_book_summary {}
-
 #[doc = include_str!("../../docs/book/templates.md")]
 pub mod page_book_templates {}
 
@@ -208,9 +211,6 @@ pub mod page_getting_started {}
 #[doc = include_str!("../../docs/middleware.md")]
 pub mod page_middleware {}
 
-#[doc = include_str!("../../docs/migration_2_2_to_2_3.md")]
-pub mod page_migration_2_2_to_2_3 {}
-
 #[doc = include_str!("../../docs/migration-from-actix.md")]
 pub mod page_migration_from_actix {}
 
@@ -223,11 +223,11 @@ pub mod page_migration_from_rocket {}
 #[doc = include_str!("../../docs/migration-guide.md")]
 pub mod page_migration_guide {}
 
+#[doc = include_str!("../../docs/migration_2_2_to_2_3.md")]
+pub mod page_migration_2_2_to_2_3 {}
+
 #[doc = include_str!("../../docs/production-guide.md")]
 pub mod page_production_guide {}
-
-#[doc = include_str!("../../docs/README.md")]
-pub mod page_readme {}
 
 #[doc = include_str!("../../docs/templating.md")]
 pub mod page_templating {}

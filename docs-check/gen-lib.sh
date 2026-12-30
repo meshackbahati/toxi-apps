@@ -16,7 +16,7 @@ cat <<'HDR'
 #![allow(rustdoc::broken_intra_doc_links, rustdoc::bare_urls, rustdoc::invalid_html_tags)]
 
 HDR
-find ../docs -name '*.md' | sort | while read -r f; do
+find ../docs -name '*.md' | LC_ALL=C sort | while read -r f; do
   rel="${f#../}"
   mod=$(echo "${rel#docs/}" | sed 's/\.md$//' | tr './-' '___' | tr 'A-Z' 'a-z')
   printf '#[doc = include_str!("../../%s")]\npub mod page_%s {}\n\n' "$rel" "$mod"
